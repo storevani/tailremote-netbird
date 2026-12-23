@@ -6,7 +6,7 @@ Base ban đầu: TailRemote 2.4.0, `f35f252`. Windows x64 trước; sau đó mac
 | --- | --- | --- |
 | 1 | Windows chỉ đọc NetBird: CLI tin cậy có giới hạn, panel/CLI phân biệt peer NetBird với máy đã xác minh TailRemote; test JSON và build Windows; không thay listener, routing, firewall hay Tailscale | Nhánh `feat/netbird-windows-discovery`; xem PR và Actions tương ứng |
 | 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: Direct mặc định tắt; có bộ đối chiếu adapter, socket UDP ghim theo interface cả hai chiều, inventory adapter Windows và bộ theo dõi thế hệ phạm vi. Chưa nối vào Host, chưa có nguồn định danh NetBird tin cậy nên NetBird Only vẫn chưa khả dụng; TCP/HTTP/signaling chưa giới hạn |
-| 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Chưa bắt đầu |
+| 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Nhánh `feat/netbird-device-grants`: lõi `DeviceGrants.h` thuần và test logic. Chưa nối vào Host/HTTP/UI, chưa lưu xuống đĩa, chưa có HTTPS cho LAN |
 | 4 | UI/DPI/cảm ứng; Chrome Android và Safari iOS; phân biệt test mô phỏng với thiết bị thật | Chưa bắt đầu |
 | 5 | macOS arm64, kiểm tra Screen Recording/Accessibility, không đoán kết quả đồ họa từ CI | Chưa bắt đầu |
 | 6 | Linux Wayland, PipeWire và portal; áp dụng cùng các test phân quyền | Chưa bắt đầu |
@@ -110,3 +110,22 @@ trước khi chuyển NetBird Only sang khả dụng.
   bản NetBird về sau) trước khi đặt `ownershipVerified`.
 - **Còn thiếu cho NetBird Only:** giới hạn listener TCP/HTTP/signaling theo interface,
   nối các phần trên vào Host, lọc candidate ICE, và toàn bộ cổng nghiệm thu 4 trên VM.
+
+## PR3: lõi ghép nối và cấp quyền thiết bị (chưa nối vào Host)
+
+- **Ghép nối:** quản trị tại máy (loopback) tạo mã một lần 120 bit, 24 ký tự
+  Crockford base32, hạn tối đa 10 phút, mỗi mạng một mã; mã mới thay mã cũ. Thiết bị
+  nhập mã trong body form, không bao giờ trong URL. Chỉ lưu digest của mã. Sai 5 lần
+  thì mã bị hủy. Dùng xong mã bị xóa.
+- **Thông tin xác thực thiết bị:** 32 byte ngẫu nhiên, trả một lần; host chỉ lưu
+  digest (host phải tiêm SHA-256 BCrypt), so sánh thời gian hằng. Lỗi RNG thì từ chối.
+- **Ràng buộc mạng:** quyền ghép qua NetBird chỉ dùng được trên NetBird, quyền LAN chỉ
+  dùng trên LAN. Phiên gắn với thế hệ phạm vi mạng (`ScopeLifecycle`); đổi hoặc mất
+  phạm vi thì phiên hết quyền và `closeScope` trả danh sách phiên phải ngắt.
+- **Quyền riêng:** View bắt buộc; Control, Files, Clipboard tách riêng, mặc định tắt.
+  Mỗi request đặc quyền gọi `allows` lại. Đổi quyền (kể cả mở rộng) ngắt phiên cũ.
+- **Thu hồi và hết hạn:** `revoke`, `revokeAll`, `expire` trả về các phiên phải ngắt.
+  Hạn quyền tối đa 90 ngày; tối đa 64 thiết bị, 16 phiên, 4 phiên mỗi thiết bị.
+- **Còn thiếu:** nối vào route HTTP/WebRTC và panel, lưu grant (chỉ digest) qua
+  ProtectedFs, digest SHA-256 thật, giới hạn tốc độ theo peer, HTTPS tin cậy và khóa
+  riêng cho LAN trước khi cân nhắc LAN công ty.
