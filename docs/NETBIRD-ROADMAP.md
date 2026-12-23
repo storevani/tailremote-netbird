@@ -6,7 +6,7 @@ Base ban đầu: TailRemote 2.4.0, `f35f252`. `main` chỉ đồng bộ với re
 | --- | --- | --- |
 | 1 | Windows chỉ đọc NetBird: CLI tin cậy có giới hạn, panel/CLI phân biệt peer NetBird với máy đã xác minh TailRemote; test JSON và build Windows; không thay listener, routing, firewall hay Tailscale | Nhánh `feat/netbird-windows-discovery`; xem PR và Actions tương ứng |
 | 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: Direct mặc định tắt; có bộ đối chiếu adapter, socket UDP ghim theo interface cả hai chiều, inventory adapter Windows và bộ theo dõi thế hệ phạm vi. Listener TCP/HTTP có `bind_scoped_ipv4` (IPv4 đúng interface, strong host, không forwarding, ghim chiều trả lời). Chưa nối vào Host, chưa có nguồn định danh NetBird tin cậy nên NetBird Only vẫn chưa khả dụng |
-| 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Chưa bắt đầu |
+| 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Nhánh `feat/netbird-device-grants`: lõi `DeviceGrants.h` thuần và test logic. Chưa nối vào Host/HTTP/UI, chưa lưu xuống đĩa, chưa có HTTPS cho LAN |
 | 4 | UI/DPI/cảm ứng; Chrome Android và Safari iOS; phân biệt test mô phỏng với thiết bị thật | Chưa bắt đầu |
 | 5 | macOS arm64, kiểm tra Screen Recording/Accessibility, không đoán kết quả đồ họa từ CI | Chưa bắt đầu |
 | 6 | Linux Wayland, PipeWire và portal; áp dụng cùng các test phân quyền | Chưa bắt đầu |
@@ -115,3 +115,36 @@ trước khi chuyển NetBird Only sang khả dụng.
   bằng `IP_UNICAST_IF` ở listener và từng kết nối. Logic kiểm tra bảng có test thuần;
   phần Winsock chỉ mới qua biên dịch MinGW, chưa chạy trên Windows.
 - **Còn thiếu cho NetBird Only:** nối các phần trên vào Host, lọc candidate ICE, và toàn bộ cổng nghiệm thu 4 trên VM.
+
+## PR3: lõi ghép nối và cấp quyền thiết bị (chưa nối vào Host)
+
+- **Ghép nối:** quản trị tại máy (loopback) tạo mã một lần 120 bit, 24 ký tự
+  Crockford base32, hạn tối đa 10 phút, mỗi mạng một mã; mã mới thay mã cũ. Thiết bị
+  nhập mã trong body form, không bao giờ trong URL. Chỉ lưu digest của mã. Sai 5 lần
+  thì mã bị hủy. Dùng xong mã bị xóa.
+- **Thông tin xác thực thiết bị:** 32 byte ngẫu nhiên, trả một lần; host chỉ lưu
+  digest (host phải tiêm SHA-256 BCrypt), so sánh thời gian hằng. Lỗi RNG thì từ chối.
+- **Ràng buộc mạng:** quyền ghép qua NetBird chỉ dùng được trên NetBird, quyền LAN chỉ
+  dùng trên LAN. Phiên gắn với thế hệ phạm vi mạng (`ScopeLifecycle`); đổi hoặc mất
+  phạm vi thì phiên hết quyền và `closeScope` trả danh sách phiên phải ngắt.
+- **Quyền riêng:** View bắt buộc; Control, Files, Clipboard tách riêng, mặc định tắt.
+  Mỗi request đặc quyền gọi `allows` lại. Đổi quyền (kể cả mở rộng) ngắt phiên cũ.
+- **Thu hồi và hết hạn:** `revoke`, `revokeAll`, `expire` trả về các phiên phải ngắt.
+  Hạn quyền tối đa 90 ngày; tối đa 64 thiết bị, 16 phiên, 4 phiên mỗi thiết bị.
+- **Mã hóa Windows:** `DeviceCrypto.cpp` dùng SHA-256 và RNG của CNG (BCrypt).
+  `test_device_crypto` kiểm tra vector SHA-256 chuẩn và chạy cả vòng ghép nối bằng
+  crypto thật, chỉ chạy được trên Windows (CTest trên Actions).
+- **Lưu grant:** `serialize`/`restore` chỉ ghi digest, không ghi thông tin xác thực,
+  token phiên hay mã ghép nối. `restore` từ chối toàn bộ nếu có một dòng sai, trùng,
+  vượt giới hạn hoặc bộ đếm id đã cạn, và trả về các phiên phải ngắt.
+- **Route quản trị tại máy:** `POST /api/netbird/pairing`, `POST /api/netbird/pairing/cancel`,
+  `GET /api/netbird/devices`, `POST /api/netbird/devices/{id}/revoke` và
+  `/capabilities`. Chỉ nhận request loopback có local key và đúng Origin, trả
+  `Cache-Control: no-store`; danh sách thiết bị không chứa bí mật. Grant được ghi vào
+  `device-grants.txt` cạnh `local.key` (cùng ACL riêng, ghi nguyên tử), nạp lại khi
+  khởi động; tệp hỏng thì không khôi phục thiết bị nào. Host thử nghiệm không ghi.
+  Chưa có route đổi mã từ xa vì listener NetBird chưa mở.
+- **Còn thiếu:** route đổi mã và phiên trên listener NetBird, nối quyền vào WebRTC/input/
+  tệp/clipboard, panel,
+  giới hạn tốc độ theo peer, HTTPS tin cậy và khóa riêng cho LAN trước khi cân nhắc
+  LAN công ty.

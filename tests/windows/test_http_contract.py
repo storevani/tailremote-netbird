@@ -446,4 +446,52 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(self.request('/api/direct', 'POST', {}, b'{}')[0], 403)
         self.assertEqual(self.post('/api/direct', b'{}')[0], 200)
 
+    def test_netbird_pairing_admin_is_local_only(self):
+        body = json.dumps({'network': 'netbird', 'capabilities': ['view', 'control']}).encode()
+        wrong = '0' * 64
+        for path, method in [('/api/netbird/pairing', 'POST'), ('/api/netbird/devices', 'GET'),
+                             ('/api/netbird/pairing/cancel', 'POST'), ('/api/netbird/devices/1/revoke', 'POST')]:
+            data = body if method == 'POST' else b''
+            extra = {'Origin': self.origin} if method == 'POST' else {}
+            self.assertEqual(self.request(path, method, extra, data, include_local_key=False)[0], 403)
+            self.assertEqual(self.request(path, method, dict(extra, **{'X-TailRemote-Local': wrong}), data,
+                                          include_local_key=False)[0], 403)
+        self.assertEqual(self.request('/api/netbird/pairing', 'POST', {}, body)[0], 403)  # no Origin
+        self.assertEqual(self.request('/api/netbird/pairing', 'POST', {'Origin': 'http://attacker.test'}, body)[0], 403)
+
+        r = self.post('/api/netbird/pairing', body)
+        self.assertEqual(r[0], 200, r)
+        self.assertEqual(r[1]['cache-control'], 'no-store')
+        offer = json.loads(r[2])
+        self.assertRegex(offer['code'], r'^[0-9A-HJKMNP-TV-Z]{24}$')
+        self.assertEqual(offer['network'], 'netbird')
+        self.assertEqual(offer['capabilities'], ['view', 'control'])
+        self.assertGreater(offer['expiresAt'], int(time.time()))
+        again = json.loads(self.post('/api/netbird/pairing', body)[2])
+        self.assertNotEqual(again['code'], offer['code'])
+        listing = self.request('/api/netbird/devices')
+        self.assertEqual(listing[0], 200)
+        self.assertEqual(json.loads(listing[2]), {'devices': []})
+        self.assertNotIn(again['code'].encode(), listing[2])
+
+        for bad in [{'network': 'tailscale', 'capabilities': ['view']},
+                    {'network': 'netbird', 'capabilities': ['control']},
+                    {'network': 'netbird', 'capabilities': ['view', 'view']},
+                    {'network': 'netbird', 'capabilities': ['view', 'admin']},
+                    {'network': 'netbird', 'capabilities': []},
+                    {'network': 'netbird', 'capabilities': ['view'], 'ttlSeconds': 5},
+                    {'network': 'netbird', 'capabilities': ['view'], 'ttlSeconds': 601},
+                    {'network': 'netbird', 'capabilities': ['view'], 'ttlSeconds': '60'}]:
+            self.assertEqual(self.post('/api/netbird/pairing', json.dumps(bad).encode())[0], 400, bad)
+        self.assertEqual(self.post('/api/netbird/pairing', b'[]')[0], 400)
+        self.assertEqual(self.post('/api/netbird/pairing/cancel', json.dumps({'network': 'netbird'}).encode())[0], 200)
+        self.assertEqual(self.post('/api/netbird/pairing/cancel', b'{}')[0], 400)
+        for dev in ['1', '01', '0', 'x', '99999999999999999999']:
+            status = self.post(f'/api/netbird/devices/{dev}/revoke')[0]
+            self.assertEqual(status, 404 if dev == '1' else 400, dev)
+        self.assertEqual(self.post('/api/netbird/devices/1/capabilities',
+                                   json.dumps({'capabilities': ['view']}).encode())[0], 404)
+        self.assertEqual(self.post('/api/netbird/devices/1/capabilities',
+                                   json.dumps({'capabilities': ['files']}).encode())[0], 400)
+
 if __name__ == '__main__': unittest.main(verbosity=2)
