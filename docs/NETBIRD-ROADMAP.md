@@ -5,7 +5,7 @@ Base ban đầu: TailRemote 2.4.0, `f35f252`. Windows x64 trước; sau đó mac
 | PR | Phạm vi và tiêu chí nghiệm thu | Trạng thái |
 | --- | --- | --- |
 | 1 | Windows chỉ đọc NetBird: CLI tin cậy có giới hạn, panel/CLI phân biệt peer NetBird với máy đã xác minh TailRemote; test JSON và build Windows; không thay listener, routing, firewall hay Tailscale | Nhánh `feat/netbird-windows-discovery`; xem PR và Actions tương ứng |
-| 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Tiếp theo; không quảng cáo NetBird Only trước khi đủ các đường |
+| 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: có contract/test thuần và chưa nối runtime. Chưa có NetBird Only |
 | 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Chưa bắt đầu |
 | 4 | UI/DPI/cảm ứng; Chrome Android và Safari iOS; phân biệt test mô phỏng với thiết bị thật | Chưa bắt đầu |
 | 5 | macOS arm64, kiểm tra Screen Recording/Accessibility, không đoán kết quả đồ họa từ CI | Chưa bắt đầu |
@@ -32,3 +32,7 @@ Base ban đầu: TailRemote 2.4.0, `f35f252`. Windows x64 trước; sau đó mac
   kiểm tra và cài cập nhật upstream; không tắt xác minh chữ ký của Windows.
 - Test parser portable từ thư mục gốc:
   `g++ -std=c++20 -Wall -Wextra -Werror -Iwindows/host -Iwindows/host/json windows/tests/test_netbird.cpp windows/host/NetBirdStatus.cpp windows/host/json/Json.cpp -o /tmp/tail-netbird-test && /tmp/tail-netbird-test`.
+
+## PR2: kiểm thử hợp đồng chọn chế độ
+
+Policy thuần chưa được gọi bởi host. Kiểm thử C++ bao gồm nâng cấp cấu hình, lựa chọn rõ ràng, chặn khi thiếu bằng chứng signaling/media/xác thực và thay đổi generation. Không bật LAN hay NetBird Only, không chứng minh cách ly mạng. PR tiếp theo cần nối thiết lập và kiểm tra interface thật, cả TCP lẫn UDP/ICE, trước khi mở tính năng.

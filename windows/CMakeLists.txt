@@ -223,6 +223,9 @@ if(TAILREMOTE_BUILD_TESTS)
   target_link_libraries(test_netbird PRIVATE ws2_32)
   add_test(NAME test_netbird COMMAND test_netbird)
 
+  add_executable(test_network_mode_policy ../tests/windows/test_network_mode_policy.cpp)
+  add_test(NAME test_network_mode_policy COMMAND test_network_mode_policy)
+
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)
   add_test(NAME test_capture_fit COMMAND test_capture_fit)
