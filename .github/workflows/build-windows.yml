@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - netbird
       - "feat/netbird-**"
     paths:
       - 'windows/**'
@@ -17,6 +18,8 @@ on:
   pull_request:
     branches:
       - main
+      - netbird
+      - "feat/netbird-**"
     paths:
       - 'windows/**'
       - 'tailrtc/**'

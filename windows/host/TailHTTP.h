@@ -74,6 +74,11 @@ public:
     void mount(const std::wstring& path);
     int bind_to_any_port(const char* address) { return bind(address, 0); }
     bool bind_to_port(const char* address, int port) { return bind(address, port) > 0; }
+    // NetBird Only: listen on exactly one IPv4 that is assigned (DAD preferred)
+    // to ifIndex, refuse unless every interface uses the strong host model with
+    // no forwarding, and pin replies to ifIndex. Returns the port or -1. Not
+    // used by the host yet; call stop() when the scope generation is revoked.
+    int bind_scoped_ipv4(const char* ipv4, std::uint32_t ifIndex, int port);
     void listen_after_bind();
     void stop();
 private:
@@ -86,6 +91,8 @@ private:
     PreRoute pre;
     bool wsaOk_ = false;
     SOCKET listener = INVALID_SOCKET;
+    std::uint32_t scopeIfIndex_ = 0;
+    std::uint32_t scopeAddr_ = 0; // network byte order
     std::atomic<bool> stopping_{false};
     std::mutex mutex;
     std::condition_variable done;

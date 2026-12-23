@@ -1,11 +1,11 @@
 # TailRemote NetBird: lộ trình phát triển
 
-Base ban đầu: TailRemote 2.4.0, `f35f252`. Windows x64 trước; sau đó macOS arm64 và Linux Wayland. Không merge, phát hành công khai hoặc triển khai nếu chưa được chủ dự án duyệt.
+Base ban đầu: TailRemote 2.4.0, `f35f252`. `main` chỉ đồng bộ với repo gốc, không sửa; mọi thay đổi NetBird gom vào nhánh tích hợp `netbird` (PR #1 nhắm vào `netbird`, các PR sau xếp chồng). Windows x64 trước; sau đó macOS arm64 và Linux Wayland. Không merge, phát hành công khai hoặc triển khai nếu chưa được chủ dự án duyệt.
 
 | PR | Phạm vi và tiêu chí nghiệm thu | Trạng thái |
 | --- | --- | --- |
 | 1 | Windows chỉ đọc NetBird: CLI tin cậy có giới hạn, panel/CLI phân biệt peer NetBird với máy đã xác minh TailRemote; test JSON và build Windows; không thay listener, routing, firewall hay Tailscale | Nhánh `feat/netbird-windows-discovery`; xem PR và Actions tương ứng |
-| 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: Direct mặc định tắt; có bộ đối chiếu adapter, socket UDP ghim theo interface cả hai chiều, inventory adapter Windows và bộ theo dõi thế hệ phạm vi. Chưa nối vào Host, chưa có nguồn định danh NetBird tin cậy nên NetBird Only vẫn chưa khả dụng; TCP/HTTP/signaling chưa giới hạn |
+| 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: Direct mặc định tắt; có bộ đối chiếu adapter, socket UDP ghim theo interface cả hai chiều, inventory adapter Windows và bộ theo dõi thế hệ phạm vi. Listener TCP/HTTP có `bind_scoped_ipv4` (IPv4 đúng interface, strong host, không forwarding, ghim chiều trả lời). Chưa nối vào Host, chưa có nguồn định danh NetBird tin cậy nên NetBird Only vẫn chưa khả dụng |
 | 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Nhánh `feat/netbird-device-grants`: lõi `DeviceGrants.h` thuần và test logic. Chưa nối vào Host/HTTP/UI, chưa lưu xuống đĩa, chưa có HTTPS cho LAN |
 | 4 | UI/DPI/cảm ứng; Chrome Android và Safari iOS; phân biệt test mô phỏng với thiết bị thật | Chưa bắt đầu |
 | 5 | macOS arm64, kiểm tra Screen Recording/Accessibility, không đoán kết quả đồ họa từ CI | Chưa bắt đầu |
@@ -108,8 +108,13 @@ trước khi chuyển NetBird Only sang khả dụng.
   được coi là bằng chứng sở hữu, vì tiến trình khác có quyền quản trị có thể chiếm
   GUID đó khi NetBird không chạy. Cần một nguồn từ chính NetBird (daemon/gRPC hoặc
   bản NetBird về sau) trước khi đặt `ownershipVerified`.
-- **Còn thiếu cho NetBird Only:** giới hạn listener TCP/HTTP/signaling theo interface,
-  nối các phần trên vào Host, lọc candidate ICE, và toàn bộ cổng nghiệm thu 4 trên VM.
+- **TCP/HTTP/signaling:** `http::Server::bind_scoped_ipv4(ipv4, ifIndex, port)` chỉ
+  nghe trên IPv4 đang gán (DAD preferred) cho đúng interface, từ chối nếu bảng
+  interface IPv4 có weak host receive hoặc forwarding ở bất kỳ interface nào (khi đó
+  gói tới địa chỉ NetBird từ LAN/Tailscale có thể vào listener), ghim chiều trả lời
+  bằng `IP_UNICAST_IF` ở listener và từng kết nối. Logic kiểm tra bảng có test thuần;
+  phần Winsock chỉ mới qua biên dịch MinGW, chưa chạy trên Windows.
+- **Còn thiếu cho NetBird Only:** nối các phần trên vào Host, lọc candidate ICE, và toàn bộ cổng nghiệm thu 4 trên VM.
 
 ## PR3: lõi ghép nối và cấp quyền thiết bị (chưa nối vào Host)
 
