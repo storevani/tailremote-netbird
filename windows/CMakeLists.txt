@@ -135,6 +135,7 @@ add_library(host STATIC
   host/NetBird.cpp
   host/NetBirdStatus.cpp
   host/NetBirdAdapterInventory.cpp
+  host/DeviceCrypto.cpp
   host/SettingsStore.cpp
   host/HttpClient.cpp
   host/Preferences.cpp
@@ -242,6 +243,11 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_device_grants tests/test_device_grants.cpp)
   target_include_directories(test_device_grants PRIVATE host)
   add_test(NAME test_device_grants COMMAND test_device_grants)
+
+  add_executable(test_device_crypto tests/test_device_crypto.cpp host/DeviceCrypto.cpp)
+  target_include_directories(test_device_crypto PRIVATE host)
+  target_link_libraries(test_device_crypto PRIVATE bcrypt)
+  add_test(NAME test_device_crypto COMMAND test_device_crypto)
 
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)

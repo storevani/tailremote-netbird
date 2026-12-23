@@ -131,6 +131,12 @@ trước khi chuyển NetBird Only sang khả dụng.
   Mỗi request đặc quyền gọi `allows` lại. Đổi quyền (kể cả mở rộng) ngắt phiên cũ.
 - **Thu hồi và hết hạn:** `revoke`, `revokeAll`, `expire` trả về các phiên phải ngắt.
   Hạn quyền tối đa 90 ngày; tối đa 64 thiết bị, 16 phiên, 4 phiên mỗi thiết bị.
-- **Còn thiếu:** nối vào route HTTP/WebRTC và panel, lưu grant (chỉ digest) qua
-  ProtectedFs, digest SHA-256 thật, giới hạn tốc độ theo peer, HTTPS tin cậy và khóa
-  riêng cho LAN trước khi cân nhắc LAN công ty.
+- **Mã hóa Windows:** `DeviceCrypto.cpp` dùng SHA-256 và RNG của CNG (BCrypt).
+  `test_device_crypto` kiểm tra vector SHA-256 chuẩn và chạy cả vòng ghép nối bằng
+  crypto thật, chỉ chạy được trên Windows (CTest trên Actions).
+- **Lưu grant:** `serialize`/`restore` chỉ ghi digest, không ghi thông tin xác thực,
+  token phiên hay mã ghép nối. `restore` từ chối toàn bộ nếu có một dòng sai, trùng,
+  vượt giới hạn hoặc bộ đếm id đã cạn, và trả về các phiên phải ngắt.
+- **Còn thiếu:** nối vào route HTTP/WebRTC và panel, ghi tệp grant qua ProtectedFs,
+  giới hạn tốc độ theo peer, HTTPS tin cậy và khóa riêng cho LAN trước khi cân nhắc
+  LAN công ty.

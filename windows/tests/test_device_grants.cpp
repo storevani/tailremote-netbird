@@ -236,6 +236,71 @@ int main() {
         }
         expect(ids.size() == kMaxGrants && last == RedeemError::Full, "grant table bounded");
     }
+    {   // Persistence: digests only, all-or-nothing restore.
+        auto reg = make();
+        auto o = reg.createOffer(Network::NetBird, View | Clipboard, t0, 60);
+        auto r = reg.redeem(Network::NetBird, encodePairingCode(o->code), "\xC4\x90i\xE1\xBB\x87n tho\xE1\xBA\xA1i", t0, 3600);
+        auto o2 = reg.createOffer(Network::Lan, View, t0, 60);
+        auto r2 = reg.redeem(Network::Lan, encodePairingCode(o2->code), "tablet", t0, 7200);
+        reg.setCapabilities(r2.deviceId, View | Files);
+        reg.openSession(Network::NetBird, r.credential, t0, gen);
+        const auto saved = reg.serialize();
+        const std::string credHex = [&] {
+            std::string h; static const char* d = "0123456789abcdef";
+            for (auto b : r.credential) { h += d[b >> 4]; h += d[b & 15]; }
+            return h;
+        }();
+        expect(saved.find(credHex) == std::string::npos, "credential itself never serialized");
+
+        auto copy = make();
+        expect(copy.restore(saved, t0 + 1).has_value(), "restore succeeds");
+        expect(copy.list().size() == 2 && copy.sessionCount() == 0, "grants restored, sessions not");
+        auto s = copy.openSession(Network::NetBird, r.credential, t0 + 1, gen);
+        expect(s && copy.allows(s->ticket, Clipboard, Network::NetBird, t0 + 1, gen), "restored credential works");
+        auto s2 = copy.openSession(Network::Lan, r2.credential, t0 + 1, gen);
+        expect(s2 && copy.allows(s2->ticket, Files, Network::Lan, t0 + 1, gen), "restored capabilities kept");
+        expect(copy.list()[0].label == reg.list()[0].label, "UTF-8 label round trip");
+        auto o3 = copy.createOffer(Network::Lan, View, t0 + 1, 60);
+        auto r3 = copy.redeem(Network::Lan, encodePairingCode(o3->code), "new", t0 + 1, 60);
+        expect(r3.deviceId > r2.deviceId, "device ids continue after restore");
+
+        auto live = make();
+        auto lo = live.createOffer(Network::Lan, View, t0, 60);
+        auto lr = live.redeem(Network::Lan, encodePairingCode(lo->code), "x", t0, 600);
+        live.openSession(Network::Lan, lr.credential, t0, gen);
+        auto droppedOnRestore = live.restore(saved, t0 + 1);
+        expect(droppedOnRestore && droppedOnRestore->size() == 1 && live.sessionCount() == 0,
+               "restore reports the sessions it dropped");
+        auto later = make();
+        expect(later.restore(saved, t0 + 3600).has_value() && later.list().size() == 1, "expired grants dropped on restore");
+
+        auto mutate = [&](std::string text, const char* what) {
+            auto target = make();
+            auto keep = target.createOffer(Network::Lan, View, t0, 60);
+            auto kr = target.redeem(Network::Lan, encodePairingCode(keep->code), "keep", t0, 600);
+            expect(!target.restore(text, t0).has_value() && target.list().size() == 1 &&
+                       target.openSession(Network::Lan, kr.credential, t0, gen).has_value(), what);
+        };
+        mutate("", "empty file rejected");
+        mutate("tvgrants 1 ffffffffffffffff\n", "exhausted id counter rejected");
+        mutate(saved.substr(0, saved.size() - 1), "missing final newline rejected");
+        mutate("tvgrants 2 3\n", "unknown version rejected");
+        auto lineEnd = saved.find('\n') + 1;
+        mutate(saved + saved.substr(lineEnd), "duplicate entries rejected");
+        std::string bad = saved;
+        bad.replace(bad.find(" n "), 3, " x ");
+        mutate(bad, "unknown network rejected");
+        bad = saved;
+        bad.replace(bad.find(" n ") + 3, 1, "2");
+        mutate(bad, "grant without View rejected");
+        bad = saved;
+        bad.replace(bad.find("tvgrants 1 ") + 11, 1, "1");
+        mutate(bad, "next id not above stored ids rejected");
+        mutate(saved.substr(0, lineEnd) + "g 1 n 1 0 10 1 " + std::string(64, '0') + " 61\n", "zero digest rejected");
+        mutate(saved.substr(0, lineEnd) + "g 1 n 1 0 10 1 " + std::string(64, 'A') + " 61\n", "upper-case hex rejected");
+        mutate(saved.substr(0, lineEnd) + "g 1 n 1 0 10 1 " + std::string(64, '1') + " e280ae\n", "bidi label rejected");
+        mutate(saved.substr(0, lineEnd) + "g 01 n 1 0 10 1 " + std::string(64, '1') + " 61\n", "leading zero rejected");
+    }
     if (failures) return 1;
     std::puts("Device grants: pairing, single use, lock-out, network binding, capabilities, revocation passed.");
 }

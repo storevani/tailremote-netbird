@@ -227,6 +227,10 @@ public:
             r.error = RedeemError::Rng;
             return r;
         }
+        if (nextDeviceId_ == ~0ull) {
+            r.error = RedeemError::Full; // Ids are never reused or wrapped.
+            return r;
+        }
         const Offer offer = *it;
         offers_.erase(it);
         r.deviceId = nextDeviceId_++;
@@ -330,6 +334,82 @@ public:
     }
     std::size_t sessionCount() const { return sessions_.size(); }
 
+    // Persistence of grants only (never offers, sessions or secrets: the file
+    // holds credential digests). Line format, all numbers lower-case hex:
+    //   tvgrants 1 <nextDeviceId>
+    //   g <id> <n|l> <caps> <created> <expires> <epoch> <digest:64> <label-utf8-hex>
+    std::string serialize() const {
+        std::string out = "tvgrants 1 " + hex(nextDeviceId_) + "\n";
+        for (const auto& g : grants_) {
+            out += "g " + hex(g.info.deviceId) + (g.info.network == Network::Lan ? " l " : " n ") +
+                   hex(g.info.capabilities) + ' ' + hex(g.info.createdAt) + ' ' + hex(g.info.expiresAt) +
+                   ' ' + hex(g.epoch) + ' ' + hexBytes(g.credentialDigest) + ' ' +
+                   hexBytes(std::span(reinterpret_cast<const std::uint8_t*>(g.info.label.data()),
+                                      g.info.label.size())) + "\n";
+        }
+        return out;
+    }
+
+    // All or nothing: on any malformed, duplicate or out-of-range entry the
+    // registry is left unchanged and nullopt is returned (treat as no grants).
+    // On success, drops all current offers and sessions and returns the
+    // session ids to disconnect (empty at startup).
+    std::optional<std::vector<std::uint64_t>> restore(std::string_view text, std::uint64_t now) {
+        if (text.size() > 64 * 1024) return std::nullopt;
+        std::vector<Grant> loaded;
+        std::uint64_t next = 0;
+        bool header = false;
+        while (!text.empty()) {
+            const auto eol = text.find('\n');
+            if (eol == std::string_view::npos) return std::nullopt; // Truncated file.
+            const auto line = text.substr(0, eol);
+            text.remove_prefix(eol + 1);
+            std::vector<std::string_view> f;
+            for (std::size_t i = 0; i <= line.size();) {
+                const auto sp = line.find(' ', i);
+                const auto end = sp == std::string_view::npos ? line.size() : sp;
+                f.push_back(line.substr(i, end - i));
+                i = end + 1;
+            }
+            if (!header) {
+                if (f.size() != 3 || f[0] != "tvgrants" || f[1] != "1" || !parseHex(f[2], next) || next == 0 ||
+                    next == ~0ull)
+                    return std::nullopt;
+                header = true;
+                continue;
+            }
+            Grant g;
+            std::uint64_t caps = 0;
+            std::string label;
+            if (f.size() != 9 || f[0] != "g" || (f[2] != "n" && f[2] != "l") ||
+                !parseHex(f[1], g.info.deviceId) || !parseHex(f[3], caps) ||
+                !parseHex(f[4], g.info.createdAt) || !parseHex(f[5], g.info.expiresAt) ||
+                !parseHex(f[6], g.epoch) || !parseDigest(f[7], g.credentialDigest) ||
+                !parseLabel(f[8], label))
+                return std::nullopt;
+            g.info.network = f[2] == "l" ? Network::Lan : Network::NetBird;
+            g.info.capabilities = static_cast<std::uint8_t>(caps);
+            g.info.label = std::move(label);
+            if (g.info.deviceId == 0 || g.info.deviceId >= next || g.epoch == 0 || caps > kAllCapabilities ||
+                !(caps & View) || g.info.expiresAt <= g.info.createdAt ||
+                g.info.expiresAt - g.info.createdAt > kMaxGrantTtl || g.credentialDigest == Bytes32{} ||
+                loaded.size() >= kMaxGrants)
+                return std::nullopt;
+            for (const auto& other : loaded)
+                if (other.info.deviceId == g.info.deviceId ||
+                    detail::equalConstantTime(other.credentialDigest, g.credentialDigest))
+                    return std::nullopt;
+            loaded.push_back(std::move(g));
+        }
+        if (!header) return std::nullopt;
+        grants_ = std::move(loaded);
+        nextDeviceId_ = next;
+        offers_.clear();
+        auto dropped = dropSessions([](const Session&) { return true; });
+        expireGrants(now);
+        return dropped;
+    }
+
 private:
     struct Offer {
         Network network;
@@ -364,6 +444,52 @@ private:
         for (const auto& s : sessions_)
             if (s.id == t.sessionId && detail::equalConstantTime(presented, s.tokenDigest)) found = &s;
         return found;
+    }
+    static std::string hex(std::uint64_t v) {
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string out;
+        do { out.insert(out.begin(), digits[v & 15]); v >>= 4; } while (v);
+        return out;
+    }
+    static std::string hexBytes(std::span<const std::uint8_t> bytes) {
+        static constexpr char digits[] = "0123456789abcdef";
+        std::string out;
+        for (auto b : bytes) { out += digits[b >> 4]; out += digits[b & 15]; }
+        return out;
+    }
+    static int nibble(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1; // Upper case is not canonical.
+    }
+    static bool parseHex(std::string_view s, std::uint64_t& v) {
+        if (s.empty() || s.size() > 16 || (s.size() > 1 && s[0] == '0')) return false;
+        v = 0;
+        for (char c : s) {
+            const int n = nibble(c);
+            if (n < 0) return false;
+            v = (v << 4) | static_cast<std::uint64_t>(n);
+        }
+        return true;
+    }
+    static bool parseBytes(std::string_view s, std::string& out) {
+        if (s.size() % 2) return false;
+        out.clear();
+        for (std::size_t i = 0; i < s.size(); i += 2) {
+            const int hi = nibble(s[i]), lo = nibble(s[i + 1]);
+            if (hi < 0 || lo < 0) return false;
+            out.push_back(static_cast<char>((hi << 4) | lo));
+        }
+        return true;
+    }
+    static bool parseDigest(std::string_view s, Bytes32& d) {
+        std::string raw;
+        if (s.size() != 64 || !parseBytes(s, raw)) return false;
+        std::copy(raw.begin(), raw.end(), d.begin());
+        return true;
+    }
+    static bool parseLabel(std::string_view s, std::string& label) {
+        return parseBytes(s, label) && detail::validLabel(label, kMaxLabel);
     }
     template <class Pred> std::vector<std::uint64_t> dropSessions(Pred pred) {
         std::vector<std::uint64_t> ids;
