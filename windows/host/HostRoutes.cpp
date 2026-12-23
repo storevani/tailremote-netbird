@@ -390,6 +390,7 @@ void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state) 
         }
         if (hostLocal) {
             payload.set("skippedUpdateVersion", skippedVer);
+            writeNetBirdControl(payload.addObj("netbirdControl"), state);
         }
         return doc;
     };

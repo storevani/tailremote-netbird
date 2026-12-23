@@ -68,13 +68,17 @@ ShareTab loadShareTab() {
             ERROR_SUCCESS &&
         _wcsicmp(buf, L"direct") == 0)
         return ShareTab::Direct;
+    if (_wcsicmp(buf, L"netbird") == 0)
+        return ShareTab::NetBird;
     return ShareTab::Tailscale;
 }
 
 void saveShareTab(ShareTab tab) {
     if (panel::isIsolated())
         return;
-    const wchar_t *val = tab == ShareTab::Direct ? L"direct" : L"tailscale";
+    const wchar_t *val = tab == ShareTab::Direct    ? L"direct"
+                       : tab == ShareTab::NetBird ? L"netbird"
+                                                  : L"tailscale";
     RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\TailRemote", L"ShareTab", REG_SZ, val,
                     DWORD((wcslen(val) + 1) * sizeof(wchar_t)));
 }
@@ -98,6 +102,8 @@ float desiredCardHeight() {
             return 120.0f;
         return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
     }
+    if (shareTab == ShareTab::NetBird)
+        return model.netbirdEnabled ? 120.0f : 72.0f;
     if (model.directEnabled)
         return model.directError.empty() ? 182.0f : 224.0f;
     return model.directError.empty() ? 72.0f : 114.0f;
@@ -144,7 +150,7 @@ void startCardAnimation() {
         layout();
     }
     float targetT = model.directEnabled ? 1.0f : 0.0f;
-    bool needAnim = std::fabs(tabAnim - (shareTab == ShareTab::Direct ? 1.f : 0.f)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
+    bool needAnim = std::fabs(tabAnim - shareTabIndex(shareTab)) >= 0.01f || std::fabs(targetCardH - currentCardH) >= 0.5f || std::fabs(targetT - toggleAnim) >= 0.01f;
     if (window && needAnim) {
         if (animQpcFreq.QuadPart == 0)
             QueryPerformanceFrequency(&animQpcFreq);
@@ -159,6 +165,19 @@ void startCardAnimation() {
 }
 
 bool compact() { return width < 448; }
+
+// Three header tabs between the status pill and the window buttons. Tabs
+// shrink on narrow windows and keep clear of the status pill (min 68dip).
+SegGeom segGeom() {
+    constexpr int kTabs = 3, kMaxTab = 86, kMinTab = 60;
+    const int leftLimit = 16 + 68 + 8;
+    const int rightLimit = width - 82 - 8;
+    const int avail = std::max(kMinTab * kTabs + 8, rightLimit - leftLimit);
+    const int tabW = std::clamp((avail - 8) / kTabs, kMinTab, kMaxTab);
+    const int w = tabW * kTabs + 8;
+    const int x = std::clamp((width - w) / 2, leftLimit, std::max(leftLimit, rightLimit - w));
+    return {x, w, tabW};
+}
 int deviceTop() { return 82 + int(std::round(currentCardH)) + 44; }
 int devicesCardHeight() {
     if (peers.empty())
@@ -189,15 +208,17 @@ void layout() {
     scrollY = std::clamp(scrollY, 0, maxContentScroll());
 
     // Fixed header: Left status | Center segmented Tailscale/LAN tabs | Right minimize & close
-    constexpr int kSegW = 178, kSegH = 26;
+    constexpr int kSegH = 26;
     constexpr int statusX = 16;
-    int segX = (width - kSegW) / 2;
+    const SegGeom seg = segGeom();
+    int segX = seg.x;
     float stateTw = measureTextWidth(controls[StatusLabel].text, fmtSemiBold.Get()) / (float(dpi * textScale) / 9600.0f);
     int maxStateW = std::max(68, segX - statusX - 10);
     int statePillW = std::clamp(int(std::ceil(stateTw)) + 34, 68, std::min(compact() ? 104 : 124, maxStateW));
     put(StatusLabel, statusX, 12, statePillW, 25);
-    put(TabTailscale, segX + 2, 13, 86, kSegH - 4);
-    put(TabDirect, segX + 90, 13, 86, kSegH - 4);
+    put(TabTailscale, segX + 2, 13, seg.tabW, kSegH - 4);
+    put(TabDirect, segX + 4 + seg.tabW, 13, seg.tabW, kSegH - 4);
+    put(TabNetBird, segX + 6 + 2 * seg.tabW, 13, seg.tabW, kSegH - 4);
     put(WinMinBtn, width - 82, 8, 36, 32);
     put(WinCloseBtn, width - 44, 8, 36, 32);
 
@@ -246,6 +267,13 @@ void layout() {
     putScrollable(DirCopyBtn, 36, cardTop + 127 + dirErrShift, 116, 30);
     putScrollable(DirResetBtn, 160, cardTop + 127 + dirErrShift, 34, 30);
     putScrollable(DirQrBtn, width - 36 - 88, cardTop + 78 + dirErrShift, 88, 88);
+
+    // NetBird card: title + switch, a status line, then link and devices buttons.
+    putScrollable(NbTitle, 36, cardTop + 14, std::max(40, width - 190), 21);
+    putScrollable(NbToggle, width - 36 - 38, cardTop + 22, 38, 22);
+    putScrollable(NbSubtitle, 36, cardTop + 37, width - 122, 18);
+    putScrollable(NbCopyBtn, 36, cardTop + 72, 116, 30);
+    putScrollable(NbDevicesBtn, 160, cardTop + 72, std::min(170, width - 196), 30);
 
     layoutDevices();
 
@@ -480,19 +508,50 @@ void render(bool forceLayout) {
         invalidateControl(DirToggle);
     }
 
+    const bool showNb = (shareTab == ShareTab::NetBird);
+    const bool nbExpanded = showNb && model.netbirdEnabled;
+    set(NbTitle, L"NetBird");
+    std::wstring nbSub;
+    if (!model.netbirdEnabled)
+        nbSub = L"Off. Turn on to allow control from your NetBird devices.";
+    else if (model.netbirdListening)
+        nbSub = L"On at " + model.netbirdIp + L":7445. Only NetBird peers can connect.";
+    else if (!model.netbirdError.empty())
+        nbSub = model.netbirdError;
+    else
+        nbSub = L"Waiting for NetBird...";
+    set(NbSubtitle, nbSub);
+    set(NbCopyBtn, T(nbCopied ? tv::i18n::Key::BtnCopied : tv::i18n::Key::BtnCopyLink));
+    {
+        size_t trCount = 0;
+        for (const auto &p : model.netbirdPeers) trCount += p.tailremote ? 1 : 0;
+        set(NbDevicesBtn, trCount ? L"Devices (" + std::to_wstring(trCount) + L")" : std::wstring(L"Devices"));
+    }
+    showIfChanged(NbTitle, showNb);
+    showIfChanged(NbSubtitle, showNb);
+    showIfChanged(NbToggle, showNb);
+    showIfChanged(NbCopyBtn, nbExpanded);
+    showIfChanged(NbDevicesBtn, nbExpanded);
+    showIfChanged(NetBirdInfo, showNb);
+    enableIfChanged(NbToggle, model.reachable);
+    enableIfChanged(NbCopyBtn, nbExpanded && model.netbirdListening && !model.netbirdUrl.empty());
+    enableIfChanged(NbDevicesBtn, nbExpanded && model.netbirdListening);
+    invalidateControl(NbToggle);
+
     const bool tsActive = !model.url.empty() && model.networkError.empty();
     const bool dirActive = model.directEnabled && model.directError.empty();
     if (!c.initialized || shareTab != c.shareTab || tsActive != c.tsActive)
         invalidateControl(TabTailscale);
     if (!c.initialized || shareTab != c.shareTab || dirActive != c.dirActive)
         invalidateControl(TabDirect);
+    invalidateControl(TabNetBird);
     if (shareTab != c.shareTab)
         needLayout = true;
     c.shareTab = shareTab;
     c.tsActive = tsActive;
     c.dirActive = dirActive;
 
-    const bool online = tsActive || dirActive;
+    const bool online = tsActive || dirActive || model.netbirdListening;
     const std::wstring nextState = !hasFetched         ? T(tv::i18n::Key::StatusStarting)
                                    : !online           ? T(tv::i18n::Key::StatusOffline)
                                    : !model.displays   ? T(tv::i18n::Key::StatusNoDisplay)
@@ -592,6 +651,9 @@ void render(bool forceLayout) {
 void apply(Snapshot next) {
     if (directToggleInFlight || desiredDirectEnabled.has_value()) {
         next.directEnabled = desiredDirectEnabled.value_or(model.directEnabled);
+    }
+    if (netbirdToggleInFlight || desiredNetBirdEnabled.has_value()) {
+        next.netbirdEnabled = desiredNetBirdEnabled.value_or(model.netbirdEnabled);
     }
     const bool tsWentOffline = !model.url.empty() && next.url.empty();
     const bool tsCameOnline = model.url.empty() && !next.url.empty();

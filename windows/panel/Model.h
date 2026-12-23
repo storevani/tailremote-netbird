@@ -28,6 +28,10 @@ struct Peer {
 struct DirectAddress {
     std::wstring label, url, shareUrl, qrUrl;
 };
+struct NetBirdPeerRow {
+    std::wstring name, ip, url;
+    bool tailremote = false;
+};
 struct Snapshot {
     std::wstring name, networkError, url;
     int displays = 0, connections = 0;
@@ -43,6 +47,9 @@ struct Snapshot {
     std::string updateCurrent, updateAvailable, updateNotes;
     double updateProgress = 0.0;
     std::vector<std::string> controllingPeerIds;
+    bool netbirdEnabled = false, netbirdListening = false;
+    std::wstring netbirdIp, netbirdFqdn, netbirdUrl, netbirdError;
+    std::vector<NetBirdPeerRow> netbirdPeers;
 };
 inline uint16_t apiPort() {
     static const uint16_t cached = []() -> uint16_t {
@@ -161,6 +168,19 @@ inline Snapshot fetch(std::optional<bool> setting) {
             });
         });
     }
+    if (auto nb = status["netbirdControl"]; nb.isObject()) {
+        s.netbirdEnabled = nb.boolean("enabled", false);
+        s.netbirdListening = nb.boolean("listening", false);
+        s.netbirdIp = wide(nb.str("ip"));
+        s.netbirdFqdn = wide(nb.str("fqdn"));
+        s.netbirdUrl = wide(nb.str("url"));
+        s.netbirdError = wide(nb.str("error"));
+        nb["peers"].forEachArray([&](tv::JsonVal p) {
+            if (!p.isObject()) return;
+            s.netbirdPeers.push_back({wide(p.str("name")), wide(p.str("ip")), wide(p.str("url")),
+                                      p.boolean("tailremote", false)});
+        });
+    }
     if (auto u = status["update"]; u.isObject()) {
         s.updateCurrent = u.str("current");
         s.updateState = u.str("state", "idle");
@@ -180,6 +200,18 @@ inline std::optional<std::wstring> updateDirect(const std::string &payload) {
     if (!conn) return L"Host unavailable";
     std::string err;
     if (!request(conn, L"/api/direct", payload, &err))
+        return wide(err.empty() ? "host request failed" : err);
+    return std::nullopt;
+}
+// Turns NetBird control on or off. The host may ask for elevation to update
+// the firewall rule, so this waits longer than other settings calls.
+inline std::optional<std::wstring> updateNetBirdControl(bool enabled) {
+    auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 5000, 120000);
+    if (!conn) return L"Host unavailable";
+    auto body = tv::MutJsonDoc::object();
+    body.root().set("enabled", enabled);
+    std::string err;
+    if (!request(conn, L"/api/netbird/control", body.dump(), &err))
         return wide(err.empty() ? "host request failed" : err);
     return std::nullopt;
 }

@@ -132,6 +132,7 @@ void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state);
 void registerNetBirdAuth(http::Server& srv, HostState& state);
 bool checkBodyLimit(const Req& r, Res& res);
 void registerNetBirdAdminRoutes(http::Server& srv, HostState& state);
+void writeNetBirdControl(MutJsonVal root, HostState& state);
 void loadDeviceGrants(HostState& state);
 void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDiscovery& progDisc,
                         std::atomic<bool>& quitting, std::function<void()> onLocalRequest = {});

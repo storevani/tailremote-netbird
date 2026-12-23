@@ -526,6 +526,9 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(state['listening'], False)
         self.assertEqual(state['url'], '')
         self.assertTrue(json.loads(self.request('/api/netbird/control')[2])['enabled'])
+        status = json.loads(self.request('/api/status')[2])
+        self.assertEqual(status['netbirdControl']['enabled'], True)
+        self.assertEqual(status['netbirdControl']['listening'], False)
         state = json.loads(self.post('/api/netbird/control', json.dumps({'enabled': False}).encode())[2])
         self.assertEqual(state['enabled'], False)
 
