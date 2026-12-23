@@ -6,6 +6,7 @@
 #include "SettingsStore.h"
 #include "Tailnet.h"
 #include "WakeOnLAN.h"
+#include "updater/Updater.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <winhttp.h>
@@ -86,8 +87,9 @@ void printHelp() {
         "  tailremote start [--headless]      Launch host in background and wait until ready\n"
         "  tailremote stop                    Stop the running TailRemote host\n"
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
+        "  tailremote netbird                 Show read-only local NetBird status and peers\n"
         "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
-        "  tailremote update                  Check for updates and install if available\n"
+        "  tailremote update                  Disabled in this NetBird preview\n"
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
@@ -118,6 +120,7 @@ int runUrl() {
 }
 
 int runUpdate() {
+    if (!updater::kUpdatesEnabled) return fail(updater::kUpdatesDisabledMessage);
     auto checkRes = localApi(L"POST", L"/api/update/check", R"({"manual":true})", 15000);
     if (checkRes.status == 0) {
         if (isHostNotRunningError(checkRes.winHttpError)) {
@@ -434,7 +437,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     if (args.size() < 2) return false;
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
-           cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
+           cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" || cmd == "netbird" ||
            cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
@@ -454,6 +457,10 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "stop") return cli::runStop();
     if (cmd == "url") return runUrl();
     if (cmd == "status") return cli::runStatus();
+    if (cmd == "netbird") {
+        if (args.size() != 2) return fail("Usage: tailremote netbird");
+        return cli::runNetBirdStatus();
+    }
     if (cmd == "update") return runUpdate();
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);

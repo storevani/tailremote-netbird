@@ -132,6 +132,8 @@ add_library(host STATIC
   host/HostSessionRoutes.cpp
   host/TailHTTP.cpp
   host/Tailnet.cpp
+  host/NetBird.cpp
+  host/NetBirdStatus.cpp
   host/SettingsStore.cpp
   host/HttpClient.cpp
   host/Preferences.cpp
@@ -214,6 +216,12 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_json tests/test_json.cpp host/json/Json.cpp)
   target_include_directories(test_json PRIVATE host host/json)
   add_test(NAME test_json COMMAND test_json)
+
+  add_executable(test_netbird tests/test_netbird.cpp host/NetBirdStatus.cpp host/json/Json.cpp)
+  target_include_directories(test_netbird PRIVATE host host/json)
+  target_compile_definitions(test_netbird PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(test_netbird PRIVATE ws2_32)
+  add_test(NAME test_netbird COMMAND test_netbird)
 
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)

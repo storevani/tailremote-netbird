@@ -155,6 +155,7 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
                             const std::wstring& manifestUrlOverride) {
     CheckResult res;
     res.currentVersion = currentVersion();
+    if (!kUpdatesEnabled) { res.error = kUpdatesDisabledMessage; return res; }
 
     std::string body, err;
     const std::wstring url = manifestUrlOverride.empty() ? std::wstring(kManifestUrl) : manifestUrlOverride;
@@ -334,6 +335,7 @@ void RemoteManager::checkIfStale(const std::string& resolvedLang, const std::str
 }
 
 void RemoteManager::checkAsync(const std::string& resolvedLang, const std::string& skippedVersion) {
+    if (!kUpdatesEnabled) return;
     {
         std::lock_guard lock(impl_->mutex);
         if (impl_->checking ||
@@ -432,6 +434,7 @@ CheckResult RemoteManager::checkNow(const std::string& resolvedLang, bool manual
 bool RemoteManager::installAvailable(bool relaunchPanel,
                                      unsigned long panelPid,
                                      const std::string& manualRefreshLang) {
+    if (!kUpdatesEnabled) return false;
     bool needsManualRefresh = false;
     {
         std::lock_guard lock(impl_->mutex);

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - "feat/netbird-**"
     paths:
       - 'windows/**'
       - 'tailrtc/**'
@@ -111,28 +112,42 @@ jobs:
           python tests/windows/test_http_contract.py --host "$httpHost"
           if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
 
-      - name: Package unsigned Windows x64 release artifacts
+
+      - name: Package unsigned portable fork trial
         shell: pwsh
+        env:
+          BUILD_OUT: ${{ steps.build.outputs.out_dir }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          ./windows/release.ps1 -Architecture x64 -Version "${{ steps.meta.outputs.version }}" -Cache "${{ steps.meta.outputs.cache }}" -SkipBuild
+          $ErrorActionPreference = 'Stop'
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[a-f0-9]{40}$') { throw 'Cannot identify built commit' }
+          $stage = Join-Path $env:RUNNER_TEMP 'tailremote-netbird-trial'
+          $package = Join-Path $env:RUNNER_TEMP 'tailremote-netbird-artifact'
+          New-Item -ItemType Directory -Path $stage,$package | Out-Null
+          foreach ($name in @('TailRemote.exe', 'tailremote.com', 'LICENSE', 'THIRD_PARTY_LICENSES.md')) {
+            Copy-Item -LiteralPath (Join-Path $env:BUILD_OUT $name) -Destination $stage
+          }
+          Copy-Item -LiteralPath (Join-Path $env:BUILD_OUT 'Web') -Destination (Join-Path $stage 'Web') -Recurse
+          if (-not (Test-Path -LiteralPath (Join-Path $stage 'Web/index.html'))) { throw 'Missing Web assets' }
+          @(
+            'fork=storevani/tailremote-netbird'
+            "commit=$commit"
+            "pr_head=$env:PR_HEAD"
+            'architecture=windows-x64'
+            'signing=unsigned'
+            'updater=disabled'
+            'test_environment=isolated_only'
+          ) | Set-Content -Encoding ascii -LiteralPath (Join-Path $stage 'BUILD.txt')
+          $zip = Join-Path $package 'tailremote-netbird-windows-x64-unsigned.zip'
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+          "$((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)  $([IO.Path]::GetFileName($zip))" |
+            Set-Content -Encoding ascii -LiteralPath (Join-Path $package 'SHA256SUMS.txt')
 
-      - name: Upload unsigned Windows x64 binaries
+      - name: Upload portable trial
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-x64-unsigned-binaries
-          path: |
-            ${{ steps.build.outputs.out_dir }}/TailRemote.exe
-            ${{ steps.build.outputs.out_dir }}/tailremote.com
-            ${{ steps.build.outputs.out_dir }}/TailRemote.Setup.exe
-            ${{ steps.build.outputs.out_dir }}/LICENSE
-            ${{ steps.build.outputs.out_dir }}/THIRD_PARTY_LICENSES.md
+          name: tailremote-netbird-windows-x64-trial
+          path: ${{ runner.temp }}/tailremote-netbird-artifact/*
           if-no-files-found: error
-
-      - name: Upload unsigned Windows x64 packages
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: windows-x64-unsigned-packages
-          path: |
-            dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64.zip
-            dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
-          if-no-files-found: error
+          retention-days: 7
