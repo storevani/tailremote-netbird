@@ -235,6 +235,10 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_netbird_scope_lifecycle PRIVATE host)
   add_test(NAME test_netbird_scope_lifecycle COMMAND test_netbird_scope_lifecycle)
 
+  add_executable(test_netbird_tcp_scope tests/test_netbird_tcp_scope.cpp)
+  target_include_directories(test_netbird_tcp_scope PRIVATE host)
+  add_test(NAME test_netbird_tcp_scope COMMAND test_netbird_tcp_scope)
+
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)
   add_test(NAME test_capture_fit COMMAND test_capture_fit)
