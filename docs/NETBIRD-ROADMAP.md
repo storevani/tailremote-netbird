@@ -7,7 +7,7 @@ Base ban đầu: TailRemote 2.4.0, `f35f252`. `main` chỉ đồng bộ với re
 | 1 | Windows chỉ đọc NetBird: CLI tin cậy có giới hạn, panel/CLI phân biệt peer NetBird với máy đã xác minh TailRemote; test JSON và build Windows; không thay listener, routing, firewall hay Tailscale | Nhánh `feat/netbird-windows-discovery`; xem PR và Actions tương ứng |
 | 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: Direct mặc định tắt; có bộ đối chiếu adapter, socket UDP ghim theo interface cả hai chiều, inventory adapter Windows và bộ theo dõi thế hệ phạm vi. Listener TCP/HTTP có `bind_scoped_ipv4` (IPv4 đúng interface, strong host, không forwarding, ghim chiều trả lời). Chưa nối vào Host, chưa có nguồn định danh NetBird tin cậy nên NetBird Only vẫn chưa khả dụng |
 | 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Nhánh `feat/netbird-device-grants`: lõi `DeviceGrants.h` thuần và test logic. Chưa nối vào Host/HTTP/UI, chưa lưu xuống đĩa, chưa có HTTPS cho LAN |
-| 4 | UI/DPI/cảm ứng; Chrome Android và Safari iOS; phân biệt test mô phỏng với thiết bị thật | Chưa bắt đầu |
+| 4 | UI/DPI/cảm ứng; Chrome Android và Safari iOS; phân biệt test mô phỏng với thiết bị thật | Nhánh `feat/netbird-mobile-pairing`: helper ghép nối phía trình duyệt `web/pairing.js` khớp quy tắc host, có test Node. Chưa có màn hình ghép nối, chưa thử trên thiết bị thật |
 | 5 | macOS arm64, kiểm tra Screen Recording/Accessibility, không đoán kết quả đồ họa từ CI | Chưa bắt đầu |
 | 6 | Linux Wayland, PipeWire và portal; áp dụng cùng các test phân quyền | Chưa bắt đầu |
 | 7 | Artifact CI Windows/macOS/Linux, không release công khai; commit, kiến trúc, chữ ký, SHA-256; hướng dẫn tiếng Việt và AGPL-3.0 | Chưa bắt đầu |
@@ -148,3 +148,13 @@ trước khi chuyển NetBird Only sang khả dụng.
   tệp/clipboard, panel,
   giới hạn tốc độ theo peer, HTTPS tin cậy và khóa riêng cho LAN trước khi cân nhắc
   LAN công ty.
+
+## PR4: phía trình duyệt (đang làm)
+
+- `web/pairing.js` chuẩn hóa mã ghép nối giống hệt `DeviceGrants.h` (đối chiếu bằng
+  vector sinh từ host), hiển thị theo nhóm 4 ký tự cho dễ gõ trên điện thoại, kiểm
+  tra tên thiết bị cùng giới hạn với host, gợi ý tên chung chung từ user agent
+  (ví dụ "Chrome Android", "Safari iPhone", không lấy model máy) và chỉ dựng mã vào
+  body JSON, không bao giờ vào URL.
+- Test là Node trên Linux; chưa thử Chrome Android hay Safari iPhone thật. Màn hình
+  ghép nối và nối vào `app.js` làm sau khi host có route đổi mã trên listener NetBird.
