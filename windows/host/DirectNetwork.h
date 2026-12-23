@@ -12,6 +12,7 @@ struct DirectConfig {
     bool enabled = false;
     uint16_t port = kDefaultPort;
     std::string token;
+    bool approvalRequired = false; // Legacy request, not an active listener.
 };
 
 struct DirectInterface {
@@ -27,7 +28,10 @@ std::string normalizeShortDirectCandidate(std::string_view candidate);
 bool directTokenMatches(std::string_view candidate, std::string_view expected);
 bool constantTimeEqual(std::string_view a, std::string_view b);
 
-DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled);
+DirectConfig parseDirectConfig(JsonVal root);
+void writeDirectConfig(MutJsonVal root, const DirectConfig& cfg);
+// Returns true when enabling a previously disabled listener needs a new key.
+bool chooseDirectEnabled(DirectConfig& cfg, bool enabled);
 DirectConfig loadDirectConfig();
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err = nullptr);
 

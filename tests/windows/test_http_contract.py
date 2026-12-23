@@ -264,6 +264,19 @@ class HTTPContract(unittest.TestCase):
                 self.assertEqual(self.request(path, 'POST', h)[0], 403)
         with Wire(self.port) as c:
             c.send('GET / HTTP/1.1\r\n\r\n'); self.assertEqual(c.response()[0], 403)
+    def test_direct_port_only_stays_off(self):
+        port = unused_port()
+        reply = self.post('/api/direct', json.dumps({'port': port}).encode())
+        self.assertEqual(reply[0], 200, reply)
+        settings = json.loads(reply[2])
+        self.assertFalse(settings['enabled'])
+        self.assertEqual(settings['port'], port)
+        self.assertNotIn('token', settings)
+        with self.assertRaises(OSError):
+            with socket.create_connection(('127.0.0.1', port), timeout=1):
+                pass
+        self.assertEqual(self.request()[0], 200)
+
     def test_direct_bootstrap_cookie_and_auth(self):
         p, token = self.enable(); origin = f'http://127.0.0.1:{p}'
         r = self.request('/?token='+token+'&other=value', port=p)

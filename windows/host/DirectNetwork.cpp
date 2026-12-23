@@ -2,7 +2,6 @@
 #include "I18n.h"
 #include "SettingsStore.h"
 #include "SmallContainers.h"
-#include "Tailnet.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
@@ -153,32 +152,49 @@ bool constantTimeEqual(std::string_view a, std::string_view b) {
     return diff == 0;
 }
 
-DirectConfig parseDirectConfig(JsonVal root, bool tailscaleInstalled) {
+DirectConfig parseDirectConfig(JsonVal root) {
     DirectConfig cfg;
     auto sub = root["directNetwork"];
-    if (!sub.isObject() || !sub["enabled"].isBool()) {
-        cfg.enabled = !tailscaleInstalled;
-        return cfg;
-    }
-    cfg.enabled = sub.boolean("enabled", false);
+    if (!sub.isObject() || !sub["enabled"].isBool()) return cfg;
+    const bool requested = sub.boolean("enabled", false);
+    // Older builds also saved enabled=true when they enabled Direct implicitly.
+    // Port/token/installation are not evidence of the user's choice.
+    const bool approved = sub.boolean("enabledByLocalAction", false);
+    cfg.enabled = requested && approved;
+    cfg.approvalRequired = (requested && !approved) ||
+        (!requested && sub.boolean("legacyApprovalPending", false));
     int port = sub.i32("port", int(DirectConfig::kDefaultPort));
     cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
     cfg.token = sub.str("token");
     return cfg;
 }
 
+void writeDirectConfig(MutJsonVal root, const DirectConfig& cfg) {
+    auto sub = root.addObj("directNetwork");
+    // If this file is later read by an older build, a saved held choice
+    // remains disabled. An untouched legacy file is intentionally not rewritten.
+    sub.set("enabled", cfg.enabled)
+       .set("enabledByLocalAction", cfg.enabled)
+       .set("legacyApprovalPending", cfg.approvalRequired)
+       .set("port", cfg.port)
+       .set("token", cfg.token);
+}
+
+bool chooseDirectEnabled(DirectConfig& cfg, bool enabled) {
+    const bool replaceUnprovenKey = enabled && !cfg.enabled;
+    if (!enabled && cfg.approvalRequired) cfg.token.clear();
+    cfg.enabled = enabled;
+    cfg.approvalRequired = false;
+    return replaceUnprovenKey;
+}
+
 DirectConfig loadDirectConfig() {
     auto doc = settings::read();
-    return parseDirectConfig(doc.root(), isTailscaleInstalled());
+    return parseDirectConfig(doc.root());
 }
 
 bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
-    return settings::update([&](MutJsonVal root) {
-        auto sub = root.addObj("directNetwork");
-        sub.set("enabled", cfg.enabled)
-           .set("port", cfg.port)
-           .set("token", cfg.token);
-    }, err);
+    return settings::update([&](MutJsonVal root) { writeDirectConfig(root, cfg); }, err);
 }
 
 namespace {
@@ -361,6 +377,8 @@ std::string directQRURL(const std::string& ip, uint16_t port, const std::string&
 void writeDirectStatus(MutJsonVal payload, const DirectConfig& cfg, const std::string& error, bool includeToken) {
     auto ifaces = listDirectInterfaces();
     payload.set("enabled", cfg.enabled).set("port", cfg.port);
+    if (includeToken && cfg.approvalRequired) payload.set("approvalRequired", true);
+    includeToken = includeToken && cfg.enabled && !cfg.approvalRequired;
     auto addresses = payload.addArr("addresses");
     std::vector<std::string> shareUrls;
     for (const auto& iface : ifaces) {

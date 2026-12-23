@@ -357,6 +357,16 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         };
         if (!next.enabled) {
             if (persist && !saveDirectConfig(next, applyErr)) return false;
+            if (!directServer && directFirewallSynced && !directBindPending.load(std::memory_order_acquire)) {
+                std::lock_guard lock(mutex);
+                if (!directCfg.enabled) {
+                    // Preferences alone must not touch sockets, firewall or mDNS.
+                    directCfg = next;
+                    directError.clear();
+                    if (appliedOut) *appliedOut = true;
+                    return true;
+                }
+            }
             if (directServer) directServer->stop();
             if (directThread.joinable()) directThread.join();
             directServer.reset();
@@ -495,8 +505,8 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 prev = directCfg;
             }
             DirectConfig next = prev;
-            if (body["enabled"].isBool())
-                next.enabled = body.boolean("enabled");
+            const bool replaceUnprovenKey = body["enabled"].isBool() &&
+                chooseDirectEnabled(next, body.boolean("enabled"));
             if (auto pv = body["port"]; !pv.isNull()) {
                 if (!pv.isInt())
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
@@ -505,7 +515,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
-            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
+            if (replaceUnprovenKey || body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
                 std::string tokErr;
                 next.token = generateDirectToken(&tokErr);
                 if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);

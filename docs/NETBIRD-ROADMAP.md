@@ -36,3 +36,14 @@ Base ban đầu: TailRemote 2.4.0, `f35f252`. Windows x64 trước; sau đó mac
 ## PR2: kiểm thử hợp đồng chọn chế độ
 
 Policy thuần chưa được gọi bởi host. Kiểm thử C++ bao gồm nâng cấp cấu hình, lựa chọn rõ ràng, chặn khi thiếu bằng chứng signaling/media/xác thực và thay đổi generation. Không bật LAN hay NetBird Only, không chứng minh cách ly mạng. PR tiếp theo cần nối thiết lập và kiểm tra interface thật, cả TCP lẫn UDP/ICE, trước khi mở tính năng.
+
+### LAN Direct trong PR2
+
+Không tự mở Direct khi thiếu Tailscale hay thiếu cấu hình. Bản cũ từng
+lưu cả lựa chọn tự động thành `enabled: true`, nên bản ghi cũ không có
+dấu xác nhận được giữ tắt tới khi quản trị viên chọn bật tại máy, với
+mã mới. Đọc trạng thái hoặc đổi cổng không xác nhận bật. Nếu phải quay
+về bản cũ, kiểm tra cấu hình trước: bản cũ có thể tự mở Direct với cấu
+hình gốc chưa chuyển đổi. Direct chủ động bật vẫn kế thừa HTTP cũ, không
+đủ điều kiện dùng LAN công ty. NetBird Only, cách ly UDP và phân quyền
+ghép nối chưa được bật bởi thay đổi này.
