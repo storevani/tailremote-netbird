@@ -131,6 +131,7 @@ add_library(host STATIC
   host/HostRoutes.cpp
   host/HostSessionRoutes.cpp
   host/HostNetBirdRoutes.cpp
+  host/HostNetBird.cpp
   host/TailHTTP.cpp
   host/Tailnet.cpp
   host/NetBird.cpp
@@ -240,6 +241,10 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_netbird_tcp_scope tests/test_netbird_tcp_scope.cpp)
   target_include_directories(test_netbird_tcp_scope PRIVATE host)
   add_test(NAME test_netbird_tcp_scope COMMAND test_netbird_tcp_scope)
+
+  add_executable(test_netbird_binding tests/test_netbird_binding.cpp)
+  target_include_directories(test_netbird_binding PRIVATE host)
+  add_test(NAME test_netbird_binding COMMAND test_netbird_binding)
 
   add_executable(test_device_grants tests/test_device_grants.cpp)
   target_include_directories(test_device_grants PRIVATE host)

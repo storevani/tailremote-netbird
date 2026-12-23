@@ -1,6 +1,7 @@
 #pragma once
 #include "DeviceCrypto.h"
 #include "DirectNetwork.h"
+#include "NetBirdBinding.h"
 #include "rtc/Session.h"
 #include "Tailnet.h"
 #include "transfer/Transfer.h"
@@ -20,7 +21,25 @@
 namespace tv::host_detail {
 using Req = http::Request;
 using Res = http::Response;
-struct Active { std::string owner, hostIP, clientId; bool direct = false; std::shared_ptr<Session> session; };
+struct Active {
+    std::string owner, hostIP, clientId;
+    bool direct = false;
+    std::shared_ptr<Session> session;
+    std::uint64_t netbirdGeneration = 0; // Nonzero for sessions opened over NetBird.
+};
+// Which listener a route set serves. NetBird is remote-only like Direct but
+// authorizes by NetBird peer address instead of the Direct cookie.
+enum class RemoteKind { Tailnet, Direct, NetBird };
+// Live NetBird control state, guarded by HostState::mutex.
+struct NetBirdLive {
+    bool enabled = false;
+    bool listening = false;
+    std::string ip, fqdn, error;
+    std::uint32_t ifIndex = 0;
+    std::uint64_t generation = 0;
+    std::vector<tv::netbird_scope::NetBirdPeerAddr> peers;
+    std::vector<std::string> tailremotePeers; // Peer IPs that answered /api/device.
+};
 using SessionMap = tv::FlatMap<std::string, Active>;
 struct AuthFailures {
     tv::FlatMap<std::string, std::vector<std::chrono::steady_clock::time_point>> byPeer;
@@ -49,6 +68,8 @@ struct HostState {
     Transfer transfer;
     updater::RemoteManager updaterMgr;
     SessionMap sessions;
+    NetBirdLive netbird;
+    std::function<void()> netbirdKick; // Wakes the NetBird monitor.
     std::mutex grantsMutex; // Guards grants; never held with mutex.
     tv::device_grants::Registry grants = tv::device_grants::makeSystemRegistry();
     bool restorePending = false;
@@ -106,8 +127,10 @@ bool isDirectCookieValid(const Req& req, const std::string& token);
 void registerTailnetAuth(http::Server& server, HostState& state);
 void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);
-void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state);
-void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state);
+void registerSessionRoutes(http::Server& srv, RemoteKind kind, HostState& state);
+void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state);
+void registerNetBirdAuth(http::Server& srv, HostState& state);
+bool checkBodyLimit(const Req& r, Res& res);
 void registerNetBirdAdminRoutes(http::Server& srv, HostState& state);
 void loadDeviceGrants(HostState& state);
 void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDiscovery& progDisc,

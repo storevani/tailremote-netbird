@@ -164,7 +164,10 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s) {
     }
 }
 
-void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
+void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state) {
+    // NetBird behaves like Direct (remote-only, no tailnet data) except that it
+    // never uses the Direct cookie.
+    const bool isDirect = kind != RemoteKind::Tailnet;
     auto& test = state.test;
     auto& physicalModes = state.physicalModes;
     auto& web = state.web;
@@ -700,7 +703,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     });
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
-    registerSessionRoutes(srv, isDirect, state);
+    registerSessionRoutes(srv, kind, state);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;
         auto png = cachedAppleTouchIconPng();
@@ -708,9 +711,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         res.set_content(std::move(png), "image/png");
         res.set_header("Cache-Control", "public, max-age=86400");
     });
-    auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
-        bool allowInline = !isDirect;
-        if (isDirect) {
+    auto serveIndexHtml = [&, web, kind, buildStatusDoc](const Req& r, Res& res) {
+        bool allowInline = kind != RemoteKind::Direct;
+        if (kind == RemoteKind::Direct) {
             std::string tok;
             { std::lock_guard lock(mutex); tok = directCfg.token; }
             auto sc = res.headers.find("Set-Cookie");

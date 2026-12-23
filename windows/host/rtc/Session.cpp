@@ -43,7 +43,7 @@ bool Rtc::ensureHevcSupported() {
 }
 
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor,
-                 Input::InputSink inputSink, void* inputSinkCtx)
+                 Input::InputSink inputSink, void* inputSinkCtx, TransportScope scope)
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds, inputSink, inputSinkCtx),
       fps_(fps), maxBitrate_(maxBitrate),
       maxBitrateLimit_(std::max(kMinBitrateBps, maxBitrate)),
@@ -69,7 +69,9 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.mtu = 1200u;
     cfg.tailscale_only = 1;
 
-    transport_ = tailrtc_create(&cfg);
+    // A scoped session never falls back to the dual-stack wildcard socket.
+    transport_ = scope.ipv4.empty() ? tailrtc_create(&cfg)
+                                    : tailrtc_create_scoped_ipv4(&cfg, scope.ipv4.c_str(), scope.ifIndex);
     if (!transport_) {
         return;
     }

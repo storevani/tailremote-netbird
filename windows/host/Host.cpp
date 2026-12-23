@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include "Host.h"
 #include "HostInternal.h"
+#include "HostNetBird.h"
 #include "mdns/DirectMdns.h"
 #include "DisplayModes.h"
 #include "Firewall.h"
@@ -419,7 +420,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             return false;
         }
         registerDirectAuth(*srv, state);
-        registerCommonRoutes(*srv, true, state);
+        registerCommonRoutes(*srv, RemoteKind::Direct, state);
 
         if (!srv->bind_to_port(options ? "127.0.0.1" : "0.0.0.0", next.port)) {
             std::string err = "Could not bind Direct Network port " + std::to_string(next.port);
@@ -473,8 +474,9 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (toJoin.joinable()) toJoin.join();
     };
 
-    registerCommonRoutes(server, false, state);
+    registerCommonRoutes(server, RemoteKind::Tailnet, state);
     loadDeviceGrants(state);
+    NetBirdRuntime netbirdRuntime(state);
     registerNetBirdAdminRoutes(server, state);
     registerPeersRoute(server, state, progDisc, quitting, [&] {
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
@@ -559,6 +561,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
     }
     rtc.startHevcProbe();
+    netbirdRuntime.start();
     if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){
         if (!test && !stop.stop_requested() && !quitting) refresh();
@@ -666,6 +669,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     });
     if (options && options->listening) options->listening(state.port);
     server.listen_after_bind();
+    netbirdRuntime.stop();
     stopDirectServer();
     maintenance.request_stop();
     maintenance.join();

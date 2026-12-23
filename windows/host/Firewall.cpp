@@ -1,5 +1,6 @@
 #include "Firewall.h"
 #include "DirectNetwork.h"
+#include "NetBirdControl.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <objbase.h>
@@ -19,6 +20,10 @@ using Microsoft::WRL::ComPtr;
 constexpr wchar_t kLegacyRuleName[] = L"TailRemote";
 constexpr wchar_t kUdpRuleName[] = L"TailRemote (UDP)";
 constexpr wchar_t kTcpRuleName[] = L"TailRemote (TCP)";
+// NetBird control listener: TCP 7445 from the NetBird address range only.
+constexpr wchar_t kNetBirdTcpRuleName[] = L"TailRemote (NetBird TCP)";
+constexpr wchar_t kNetBirdTcpPort[] = L"7445";
+constexpr wchar_t kNetBirdRemoteRange[] = L"100.64.0.0/10";
 constexpr long kAllProfiles =
     NET_FW_PROFILE2_DOMAIN | NET_FW_PROFILE2_PRIVATE | NET_FW_PROFILE2_PUBLIC;
 
@@ -137,10 +142,17 @@ bool isUnrestrictedString(Bstr& val, const wchar_t* wildcard = L"*") {
     return !val || !*val || _wcsicmp(val, wildcard) == 0;
 }
 
+bool remoteMatches(Bstr& val, const wchar_t* expected) {
+    if (!expected) return isUnrestrictedString(val);
+    // Windows stores the range as "100.64.0.0/255.192.0.0".
+    return val && (_wcsicmp(val, expected) == 0 || _wcsicmp(val, L"100.64.0.0/255.192.0.0") == 0);
+}
+
 bool ruleMatches(INetFwRule* rule,
                  const std::wstring& programPath,
                  long protocol,
-                 std::wstring_view expectedLocalPorts) {
+                 std::wstring_view expectedLocalPorts,
+                 const wchar_t* expectedRemote = nullptr) {
     if (!rule) return false;
     VARIANT_BOOL enabled = VARIANT_FALSE;
     NET_FW_RULE_DIRECTION dir = NET_FW_RULE_DIR_OUT;
@@ -166,7 +178,7 @@ bool ruleMatches(INetFwRule* rule,
     }
     if (FAILED(rule->get_RemotePorts(remotePorts.put())) || !isUnrestrictedString(remotePorts)) return false;
     if (FAILED(rule->get_LocalAddresses(localAddrs.put())) || !isUnrestrictedString(localAddrs)) return false;
-    if (FAILED(rule->get_RemoteAddresses(remoteAddrs.put())) || !isUnrestrictedString(remoteAddrs)) return false;
+    if (FAILED(rule->get_RemoteAddresses(remoteAddrs.put())) || !remoteMatches(remoteAddrs, expectedRemote)) return false;
     if (FAILED(rule->get_ServiceName(serviceName.put())) || !isUnrestrictedString(serviceName)) return false;
     if (FAILED(rule->get_InterfaceTypes(ifaceTypes.put())) || !isUnrestrictedString(ifaceTypes, L"All")) return false;
     VARIANT ifaces;
@@ -182,7 +194,8 @@ bool addAllowRule(INetFwRules* rules,
                   const wchar_t* name,
                   const std::wstring& programPath,
                   long protocol,
-                  const std::wstring& localPorts) {
+                  const std::wstring& localPorts,
+                  const wchar_t* remoteAddresses = nullptr) {
     ComPtr<INetFwRule> rule;
     if (FAILED(CoCreateInstance(__uuidof(NetFwRule), nullptr, CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(&rule))) || !rule) {
@@ -198,6 +211,10 @@ bool addAllowRule(INetFwRules* rules,
         Bstr bPorts(localPorts);
         if (!bPorts || FAILED(rule->put_LocalPorts(bPorts))) return false;
     }
+    if (remoteAddresses) {
+        Bstr bRemote(remoteAddresses);
+        if (!bRemote || FAILED(rule->put_RemoteAddresses(bRemote))) return false;
+    }
     if (FAILED(rule->put_Direction(NET_FW_RULE_DIR_IN))) return false;
     if (FAILED(rule->put_Action(NET_FW_ACTION_ALLOW))) return false;
     if (FAILED(rule->put_Profiles(NET_FW_PROFILE2_ALL))) return false;
@@ -212,7 +229,8 @@ bool isOwnedFirewallRuleName(std::wstring_view name) {
     const std::wstring s(name);
     return _wcsicmp(s.c_str(), kLegacyRuleName) == 0 ||
            _wcsicmp(s.c_str(), kUdpRuleName) == 0 ||
-           _wcsicmp(s.c_str(), kTcpRuleName) == 0;
+           _wcsicmp(s.c_str(), kTcpRuleName) == 0 ||
+           _wcsicmp(s.c_str(), kNetBirdTcpRuleName) == 0;
 }
 
 std::wstring formatDirectTcpLocalPorts(uint16_t port) {
@@ -252,6 +270,9 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
     int udpTotal = 0;
     int tcpMatches = 0;
     int tcpTotal = 0;
+    int nbMatches = 0;
+    int nbTotal = 0;
+    const bool netbirdEnabled = loadNetBirdControlEnabled();
     bool hasLegacy = false;
 
     ComPtr<IUnknown> unk;
@@ -272,6 +293,10 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
                             } else if (_wcsicmp(name, kUdpRuleName) == 0) {
                                 ++udpTotal;
                                 if (ruleMatches(rule.Get(), target, NET_FW_IP_PROTOCOL_UDP, L"*")) ++udpMatches;
+                            } else if (_wcsicmp(name, kNetBirdTcpRuleName) == 0) {
+                                ++nbTotal;
+                                if (ruleMatches(rule.Get(), target, NET_FW_IP_PROTOCOL_TCP, kNetBirdTcpPort,
+                                                kNetBirdRemoteRange)) ++nbMatches;
                             } else if (_wcsicmp(name, kTcpRuleName) == 0) {
                                 ++tcpTotal;
                                 if (!tcpPortStr.empty() &&
@@ -300,6 +325,13 @@ bool ensureFirewallRules(const std::wstring& programPath, std::optional<uint16_t
     } else if (tcpTotal != 1 || tcpMatches != 1) {
         removeRulesByName(rules.Get(), kTcpRuleName);
         ok = addAllowRule(rules.Get(), kTcpRuleName, target, NET_FW_IP_PROTOCOL_TCP, tcpPortStr) && ok;
+    }
+    if (!netbirdEnabled) {
+        if (nbTotal > 0) removeRulesByName(rules.Get(), kNetBirdTcpRuleName);
+    } else if (nbTotal != 1 || nbMatches != 1) {
+        removeRulesByName(rules.Get(), kNetBirdTcpRuleName);
+        ok = addAllowRule(rules.Get(), kNetBirdTcpRuleName, target, NET_FW_IP_PROTOCOL_TCP, kNetBirdTcpPort,
+                          kNetBirdRemoteRange) && ok;
     }
     return ok;
 }
@@ -332,6 +364,7 @@ bool removeFirewallRules() {
     removeRulesByName(rules.Get(), kLegacyRuleName);
     removeRulesByName(rules.Get(), kUdpRuleName);
     removeRulesByName(rules.Get(), kTcpRuleName);
+    removeRulesByName(rules.Get(), kNetBirdTcpRuleName);
     return true;
 }
 
