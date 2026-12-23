@@ -137,6 +137,12 @@ trước khi chuyển NetBird Only sang khả dụng.
 - **Lưu grant:** `serialize`/`restore` chỉ ghi digest, không ghi thông tin xác thực,
   token phiên hay mã ghép nối. `restore` từ chối toàn bộ nếu có một dòng sai, trùng,
   vượt giới hạn hoặc bộ đếm id đã cạn, và trả về các phiên phải ngắt.
-- **Còn thiếu:** nối vào route HTTP/WebRTC và panel, ghi tệp grant qua ProtectedFs,
+- **Route quản trị tại máy:** `POST /api/netbird/pairing`, `POST /api/netbird/pairing/cancel`,
+  `GET /api/netbird/devices`, `POST /api/netbird/devices/{id}/revoke` và
+  `/capabilities`. Chỉ nhận request loopback có local key và đúng Origin, trả
+  `Cache-Control: no-store`; danh sách thiết bị không chứa bí mật. Grant hiện chỉ ở
+  bộ nhớ. Chưa có route đổi mã từ xa vì listener NetBird chưa mở.
+- **Còn thiếu:** route đổi mã và phiên trên listener NetBird, nối quyền vào WebRTC/input/
+  tệp/clipboard, panel, ghi tệp grant qua ProtectedFs,
   giới hạn tốc độ theo peer, HTTPS tin cậy và khóa riêng cho LAN trước khi cân nhắc
   LAN công ty.

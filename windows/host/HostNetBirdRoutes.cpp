@@ -1,0 +1,152 @@
+// Local admin routes for NetBird/LAN device pairing. Every route requires the
+// loopback host plus the local key (state.local); state-changing routes also
+// pass the same-origin check in the pre-routing handler. No remote route is
+// registered here: redeeming a code needs the scoped NetBird listener, which
+// stays off until NetBird Only can be verified.
+#include "HostInternal.h"
+
+#include <charconv>
+#include <chrono>
+
+namespace tv::host_detail {
+namespace {
+
+namespace dg = tv::device_grants;
+
+std::uint64_t unixNow() {
+    using namespace std::chrono;
+    return static_cast<std::uint64_t>(duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
+}
+
+std::optional<dg::Network> parseNetwork(std::string_view s) {
+    if (s == "netbird") return dg::Network::NetBird;
+    if (s == "lan") return dg::Network::Lan;
+    return std::nullopt;
+}
+const char* networkName(dg::Network n) { return n == dg::Network::Lan ? "lan" : "netbird"; }
+
+// ["view","control","files","clipboard"]; unknown names or duplicates fail.
+std::optional<std::uint8_t> parseCapabilities(JsonVal list) {
+    if (!list.isArray() || list.size() == 0 || list.size() > 4) return std::nullopt;
+    std::uint8_t caps = 0;
+    bool ok = true;
+    list.forEachArray([&](JsonVal v) {
+        const auto name = v.isString() ? v.str() : std::string();
+        std::uint8_t bit = 0;
+        if (name == "view") bit = dg::View;
+        else if (name == "control") bit = dg::Control;
+        else if (name == "files") bit = dg::Files;
+        else if (name == "clipboard") bit = dg::Clipboard;
+        if (!bit || (caps & bit)) ok = false;
+        caps |= bit;
+    });
+    if (!ok || !(caps & dg::View)) return std::nullopt;
+    return caps;
+}
+
+void writeCapabilities(MutJsonVal arr, std::uint8_t caps) {
+    if (caps & dg::View) arr.push("view");
+    if (caps & dg::Control) arr.push("control");
+    if (caps & dg::Files) arr.push("files");
+    if (caps & dg::Clipboard) arr.push("clipboard");
+}
+
+std::optional<std::uint64_t> parseDeviceId(std::string_view s) {
+    std::uint64_t id = 0;
+    if (s.empty() || s.size() > 19 || s[0] == '0') return std::nullopt;
+    auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), id);
+    if (ec != std::errc() || p != s.data() + s.size() || id == 0) return std::nullopt;
+    return id;
+}
+
+void noStore(Res& res) {
+    res.set_header("Cache-Control", "no-store");
+    res.set_header("X-Content-Type-Options", "nosniff");
+}
+
+} // namespace
+
+void registerNetBirdAdminRoutes(http::Server& srv, HostState& state) {
+    srv.Post("/api/netbird/pairing", [&state](const Req& r, Res& res) {
+        noStore(res);
+        if (!state.local(r)) return replyError(res, "Local access required.", 403);
+        auto doc = parseBody(r.body);
+        if (!doc || !doc.root().isObject()) return replyError(res, "Expected a JSON object", 400);
+        const auto body = doc.root();
+        const auto net = parseNetwork(body.str("network"));
+        const auto caps = parseCapabilities(body["capabilities"]);
+        const auto ttl = body["ttlSeconds"].isNull() ? 300 : body.i64("ttlSeconds", -1);
+        if (!net || !caps || ttl < 30 || ttl > static_cast<std::int64_t>(dg::kMaxOfferTtl))
+            return replyError(res, "Invalid pairing request", 400);
+        std::optional<dg::IssuedOffer> offer;
+        {
+            std::lock_guard lock(state.grantsMutex);
+            offer = state.grants.createOffer(*net, *caps, unixNow(), static_cast<std::uint64_t>(ttl));
+        }
+        if (!offer) return replyError(res, "Could not create a pairing code", 500);
+        auto out = MutJsonDoc::object();
+        out.root().set("code", dg::encodePairingCode(offer->code))
+            .set("expiresAt", offer->expiresAt)
+            .set("network", networkName(*net));
+        writeCapabilities(out.root().addArr("capabilities"), *caps);
+        reply(res, out);
+    });
+    srv.Post("/api/netbird/pairing/cancel", [&state](const Req& r, Res& res) {
+        noStore(res);
+        if (!state.local(r)) return replyError(res, "Local access required.", 403);
+        auto doc = parseBody(r.body);
+        const auto net = doc && doc.root().isObject() ? parseNetwork(doc.root().str("network")) : std::nullopt;
+        if (!net) return replyError(res, "Invalid network", 400);
+        std::lock_guard lock(state.grantsMutex);
+        state.grants.cancelOffer(*net);
+        replyEmpty(res);
+    });
+    srv.Get("/api/netbird/devices", [&state](const Req& r, Res& res) {
+        noStore(res);
+        if (!state.local(r)) return replyError(res, "Local access required.", 403);
+        std::vector<dg::GrantInfo> list;
+        {
+            std::lock_guard lock(state.grantsMutex);
+            state.grants.expire(unixNow());
+            list = state.grants.list();
+        }
+        auto out = MutJsonDoc::object();
+        auto arr = out.root().addArr("devices");
+        for (const auto& g : list) {
+            auto item = arr.pushObj();
+            item.set("id", g.deviceId).set("label", g.label).set("network", networkName(g.network))
+                .set("createdAt", g.createdAt).set("expiresAt", g.expiresAt);
+            writeCapabilities(item.addArr("capabilities"), g.capabilities);
+        }
+        reply(res, out);
+    });
+    srv.Post("/api/netbird/devices/{id}/revoke", [&state](const Req& r, Res& res) {
+        noStore(res);
+        if (!state.local(r)) return replyError(res, "Local access required.", 403);
+        const auto id = parseDeviceId(r.segment);
+        if (!id) return replyError(res, "Invalid device", 400);
+        std::lock_guard lock(state.grantsMutex);
+        const auto before = state.grants.list().size();
+        const auto dropped = state.grants.revoke(*id);
+        if (state.grants.list().size() == before) return replyError(res, "Unknown device", 404);
+        auto out = MutJsonDoc::object();
+        out.root().set("revokedSessions", static_cast<std::uint64_t>(dropped.size()));
+        reply(res, out);
+    });
+    srv.Post("/api/netbird/devices/{id}/capabilities", [&state](const Req& r, Res& res) {
+        noStore(res);
+        if (!state.local(r)) return replyError(res, "Local access required.", 403);
+        const auto id = parseDeviceId(r.segment);
+        auto doc = parseBody(r.body);
+        const auto caps = doc && doc.root().isObject() ? parseCapabilities(doc.root()["capabilities"]) : std::nullopt;
+        if (!id || !caps) return replyError(res, "Invalid request", 400);
+        std::lock_guard lock(state.grantsMutex);
+        const auto dropped = state.grants.setCapabilities(*id, *caps);
+        if (!dropped) return replyError(res, "Unknown device", 404);
+        auto out = MutJsonDoc::object();
+        out.root().set("endedSessions", static_cast<std::uint64_t>(dropped->size()));
+        reply(res, out);
+    });
+}
+
+} // namespace tv::host_detail

@@ -474,6 +474,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     };
 
     registerCommonRoutes(server, false, state);
+    registerNetBirdAdminRoutes(server, state);
     registerPeersRoute(server, state, progDisc, quitting, [&] {
         if (!test) updaterMgr.checkIfStale(resolvedLanguage(), skippedUpdateVersion());
     });
