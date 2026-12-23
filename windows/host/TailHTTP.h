@@ -1,5 +1,6 @@
 #pragma once
 #include "SmallContainers.h"
+#include "NetBirdTcpScope.h"
 #include "../../shared/transfer_pacer.h"
 #include <winsock2.h>
 #include <atomic>
@@ -98,4 +99,8 @@ private:
     std::condition_variable done;
     std::vector<SOCKET> workers;
 };
+// Strong-host check for a listener scoped to one interface (see NetBirdTcpScope.h).
+// Re-run it while the listener is up: Hyper-V, ICS or WSL can turn on
+// forwarding or weak host later.
+tv::netbird_scope::TcpScopeBlock tcpScopeState(std::uint32_t ifIndex);
 } // namespace tv::http

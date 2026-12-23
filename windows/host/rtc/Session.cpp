@@ -70,6 +70,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     cfg.tailscale_only = 1;
 
     // A scoped session never falls back to the dual-stack wildcard socket.
+    scoped_ = !scope.ipv4.empty();
     transport_ = scope.ipv4.empty() ? tailrtc_create(&cfg)
                                     : tailrtc_create_scoped_ipv4(&cfg, scope.ipv4.c_str(), scope.ifIndex);
     if (!transport_) {
@@ -307,7 +308,8 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
 
         tailrtc_set_preferred_codec(transport_, wantH265 ? "H265" : "H264");
         tailrtc_set_prefer_h265_main10(transport_, wantMain10 ? 1 : 0);
-        const bool tailscaleOnly = !direct && ip != "127.0.0.1" && ip != "::1";
+        // NetBird sessions are scoped and keep the 100.64.0.0/10 candidate filter.
+        const bool tailscaleOnly = (!direct || scoped_) && ip != "127.0.0.1" && ip != "::1";
         tailrtc_set_tailscale_only(transport_, tailscaleOnly ? 1 : 0);
         tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, maxBitrate_)));
 

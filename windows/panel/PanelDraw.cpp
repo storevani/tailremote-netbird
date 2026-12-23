@@ -24,8 +24,7 @@ static void drawControl(int id) {
                                                                                         : fmtRegular.Get();
         bool isErrHint = (id == HintLabel && model.url.empty() && !model.networkError.empty()) ||
                          (id == DirectSubtitle && !model.directError.empty()) ||
-                         (id == NbSubtitle && model.netbirdEnabled && !model.netbirdListening &&
-                          !model.netbirdError.empty());
+                         (id == NbSubtitle && model.netbirdEnabled && !model.netbirdError.empty());
         COLORREF col = id == HostLabel || id == DirectTitle || id == NbTitle ? ink
                        : isErrHint                                                         ? warnOrange
                                                                                            : muted;
@@ -594,7 +593,7 @@ void paint() {
         if (shareTab == ShareTab::Tailscale) {
             drawLaptopTile(pxf(36.0f), pxf(cardTopF + 15.0f), pxf(40.0f), pxf(40.0f), pxf(10.0f), false,
                            model.deviceType == "desktop");
-        } else if (model.directEnabled && cardH >= 120.0f) {
+        } else if (shareTab == ShareTab::Direct && model.directEnabled && cardH >= 120.0f) {
             auto divBr = makeBrush(dividerLine);
             const float divY = cardTopF + (model.directError.empty() ? 61.0f : 103.0f);
             rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(divY)),

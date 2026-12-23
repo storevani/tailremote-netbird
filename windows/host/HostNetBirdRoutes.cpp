@@ -137,6 +137,13 @@ void registerNetBirdAdminRoutes(http::Server& srv, HostState& state) {
         // addresses on port 7445). It may ask for elevation, as Direct does.
         bool firewallOk = true;
         if (!state.test) firewallOk = ensureFirewallRules() || requestElevatedFirewallSync();
+        {
+            std::lock_guard lock(state.mutex);
+            state.netbird.firewallError =
+                enabled && !firewallOk
+                    ? "Windows Firewall rule for NetBird was not added, so other devices cannot connect. Turn NetBird off and on to try again."
+                    : std::string();
+        }
         if (state.netbirdKick) state.netbirdKick();
         auto out = MutJsonDoc::object();
         writeControl(out.root());

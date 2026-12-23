@@ -195,13 +195,17 @@ void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state) 
                .set("subnet", iface.subnet);
         }
     };
-    srv.Get("/api/device", [&, ownerOf, isDirect, writeLanList](const Req& r, Res& res){
+    srv.Get("/api/device", [&, kind, ownerOf, isDirect, writeLanList](const Req& r, Res& res){
         const std::string caller = ownerOf(r);
         bool viewing = false;
         if (!caller.empty()) {
             std::lock_guard lock(mutex);
             for (const auto& [sid, active] : sessions) {
-                if (active.owner == caller) { viewing = true; break; }
+                // A NetBird listener only sees NetBird sessions, and the others never see them.
+                if (active.owner == caller && (active.netbirdGeneration != 0) == (kind == RemoteKind::NetBird)) {
+                    viewing = true;
+                    break;
+                }
             }
         }
         auto doc = MutJsonDoc::object();
@@ -214,7 +218,7 @@ void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state) 
         }
         reply(res, doc);
     });
-    auto buildStatusDoc = [&, isDirect](const Req& r) {
+    auto buildStatusDoc = [&, kind, isDirect](const Req& r) {
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
         const bool hostLocal = !isDirect && local(r);
@@ -252,6 +256,7 @@ void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state) 
             netError = net.error;
             sessionRows.reserve(sessions.size());
             for (const auto& [sid, active] : sessions) {
+                if (kind == RemoteKind::NetBird && active.netbirdGeneration == 0) continue;
                 SessionRow row;
                 row.id = sid;
                 row.direct = active.direct;
@@ -284,7 +289,7 @@ void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state) 
         payload.set("name", deviceName())
                .set("platform", "windows")
                .set("deviceType", deviceType())
-               .set("url", netAuthority.empty() ? std::string() : "https://" + netAuthority)
+               .set("url", netAuthority.empty() || kind == RemoteKind::NetBird ? std::string() : "https://" + netAuthority)
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true);
         auto codecs = payload.addArr("codecs");
@@ -304,7 +309,7 @@ void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state) 
                .set("gpu", d.gpu).set("hdr", d.hdr);
         }
         payload.set("connections", static_cast<uint64_t>(sessionRows.size()))
-               .set("networkError", netError)
+               .set("networkError", kind == RemoteKind::NetBird ? std::string() : netError)
                .set("launchAtLogin", loginLaunch)
                .set("remoteUnlock", hasService)
                .set("displayModes", physicalModes)
@@ -343,8 +348,11 @@ void registerCommonRoutes(http::Server& srv, RemoteKind kind, HostState& state) 
             if (!childExit.at.empty()) payload.set("lastServiceChildExitAt", childExit.at);
         }
         writeUpdateStatus(payload.addObj("update"), updateSnap);
-        writeDirectStatus(payload.addObj("direct"), directCfgSnap, directErrSnap, hostLocal);
-        writeLanList(payload.addArr("lan"), localLans);
+        if (kind != RemoteKind::NetBird) {
+            // NetBird peers get no LAN, Direct or Tailscale details of this PC.
+            writeDirectStatus(payload.addObj("direct"), directCfgSnap, directErrSnap, hostLocal);
+            writeLanList(payload.addArr("lan"), localLans);
+        }
         if (!cachedPeers.empty()) {
             struct WakeableRow {
                 std::string id, name, deviceType, mac, broadcast, subnet, lastSeen;

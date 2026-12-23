@@ -57,6 +57,18 @@ bool probeTailRemote(const std::string& ip) {
     return doc && doc.root().isObject() && doc.root().str("service") == "tailremote";
 }
 
+std::string tcpScopeLabel(nbs::TcpScopeBlock block) {
+    switch (block) {
+    case nbs::TcpScopeBlock::WeakHostReceive:
+    case nbs::TcpScopeBlock::WeakHostSend:
+        return "NetBird is off: a network adapter uses the Windows weak host model";
+    case nbs::TcpScopeBlock::Forwarding:
+        return "NetBird is off: IP forwarding is on (Hyper-V, ICS or WSL may turn it on)";
+    default:
+        return "NetBird is off: could not read the Windows network interface table";
+    }
+}
+
 } // namespace
 
 void registerNetBirdAuth(http::Server& srv, HostState& state) {
@@ -67,7 +79,7 @@ void registerNetBirdAuth(http::Server& srv, HostState& state) {
         {
             std::lock_guard lock(state.mutex);
             const auto& nb = state.netbird;
-            if (nb.listening && !peer.empty()) {
+            if (nb.enabled && nb.listening && !peer.empty()) {
                 for (const auto& p : nb.peers) allowed = allowed || p.ip == peer;
                 const std::string port = ":" + std::to_string(nbs::kNetBirdControlPort);
                 hostOk = host == nb.ip + port || (!nb.fqdn.empty() && host == lowerAscii(nb.fqdn) + port);
@@ -125,6 +137,13 @@ void NetBirdRuntime::stopServerLocked() {
 }
 
 void NetBirdRuntime::closeAll(const std::string& error) {
+    // Stop admitting first, so nothing new passes pre-routing while the
+    // server shuts down; then stop it; then end every NetBird session.
+    {
+        std::lock_guard lock(state_.mutex);
+        state_.netbird.listening = false;
+        state_.netbird.generation = 0;
+    }
     std::vector<std::shared_ptr<Session>> ended;
     {
         std::lock_guard serverLock(serverMutex_);
@@ -175,10 +194,21 @@ void NetBirdRuntime::tick(bool probe) {
         return;
     }
     const auto& b = *br.binding;
+    // Checked on every tick, not only at bind: forwarding or weak host turned
+    // on later would let other networks reach the NetBird address.
+    if (const auto block = http::tcpScopeState(b.ifIndex); block != nbs::TcpScopeBlock::None) {
+        closeAll(tcpScopeLabel(block));
+        return;
+    }
     const auto change = lifecycle_.observe(nbs::scopeKeyOf(b));
     if (change.revoke) {
         closeAll("");
         lifecycle_.observe(nbs::scopeKeyOf(b)); // closeAll revoked; start a fresh generation.
+    }
+    const std::uint64_t generation = lifecycle_.active();
+    if (generation == 0) {
+        closeAll("NetBird address not usable");
+        return;
     }
     {
         std::lock_guard serverLock(serverMutex_);
@@ -200,38 +230,43 @@ void NetBirdRuntime::tick(bool probe) {
             serverThread_ = std::thread([raw] { raw->listen_after_bind(); });
         }
     }
-    std::vector<std::string> tailremote;
-    if (probe) {
-        for (const auto& p : b.connectedPeers) {
-            if (thread_.get_stop_token().stop_requested()) break;
-            if (probeTailRemote(p.ip)) tailremote.push_back(p.ip);
+    // Publish the peer list and end dropped peers' sessions before probing,
+    // so a peer that left loses access now, not after a slow probe round.
+    {
+        std::vector<std::shared_ptr<Session>> ended; // Released after the lock below.
+        std::lock_guard lock(state_.mutex);
+        auto& nb = state_.netbird;
+        nb.listening = true;
+        nb.ip = b.ip;
+        nb.fqdn = b.fqdn;
+        nb.ifIndex = b.ifIndex;
+        nb.generation = generation;
+        nb.error = nb.firewallError; // Empty unless the firewall rule could not be set.
+        for (auto it = state_.sessions.begin(); it != state_.sessions.end();) {
+            const bool stillPeer = nbs::isConnectedPeer(b, it->second.owner);
+            if (it->second.netbirdGeneration != 0 && (it->second.netbirdGeneration != generation || !stillPeer)) {
+                ended.push_back(std::move(it->second.session));
+                it = state_.sessions.erase(it);
+            } else {
+                ++it;
+            }
         }
-    }
-    std::vector<std::shared_ptr<Session>> ended; // Released after the lock below.
-    std::lock_guard lock(state_.mutex);
-    auto& nb = state_.netbird;
-    nb.listening = true;
-    nb.ip = b.ip;
-    nb.fqdn = b.fqdn;
-    nb.ifIndex = b.ifIndex;
-    nb.generation = lifecycle_.active();
-    nb.error.clear();
-    // Peers that dropped out lose access at once; their sessions end.
-    for (auto it = state_.sessions.begin(); it != state_.sessions.end();) {
-        const bool stillPeer = nbs::isConnectedPeer(b, it->second.owner);
-        if (it->second.netbirdGeneration != 0 && (it->second.netbirdGeneration != nb.generation || !stillPeer)) {
-            ended.push_back(std::move(it->second.session));
-            it = state_.sessions.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    nb.peers = b.connectedPeers;
-    if (probe) {
-        nb.tailremotePeers = std::move(tailremote);
-    } else {
+        nb.peers = b.connectedPeers;
         std::erase_if(nb.tailremotePeers, [&](const std::string& ip) { return !nbs::isConnectedPeer(b, ip); });
     }
+    if (!probe) return;
+    std::vector<std::string> tailremote;
+    for (const auto& p : b.connectedPeers) {
+        if (thread_.get_stop_token().stop_requested()) return;
+        if (probeTailRemote(p.ip)) tailremote.push_back(p.ip);
+    }
+    std::lock_guard lock(state_.mutex);
+    auto& nb = state_.netbird;
+    if (!nb.listening || nb.generation != generation) return; // NetBird changed while probing.
+    std::erase_if(tailremote, [&](const std::string& ip) {
+        return std::none_of(nb.peers.begin(), nb.peers.end(), [&](const auto& p) { return p.ip == ip; });
+    });
+    nb.tailremotePeers = std::move(tailremote);
 }
 
 void NetBirdRuntime::loop(std::stop_token stop) {

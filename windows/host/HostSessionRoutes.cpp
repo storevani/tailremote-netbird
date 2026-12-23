@@ -98,7 +98,10 @@ void registerSessionRoutes(http::Server& srv, RemoteKind kind, HostState& state)
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& idleSince = state.idleSince;
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
-    auto control = [&, ownerOf](const Req& r, Res& res){
+    // Tailscale and NetBird both use 100.64.0.0/10, so an address alone does not
+    // say which network a session came from. NetBird sessions carry a generation.
+    auto sameNetwork = [isNetBird](const Active& a) { return (a.netbirdGeneration != 0) == isNetBird; };
+    auto control = [&, ownerOf, sameNetwork](const Req& r, Res& res){
         std::vector<std::shared_ptr<Session>> kicked;
         bool active = false;
         auto owner = ownerOf(r);
@@ -106,7 +109,7 @@ void registerSessionRoutes(http::Server& srv, RemoteKind kind, HostState& state)
             std::lock_guard lock(mutex);
             if (r.method == "POST") {
                 for (auto it = sessions.begin(); it != sessions.end(); ) {
-                    if (it->second.owner == owner) {
+                    if (it->second.owner == owner && sameNetwork(it->second)) {
                         kicked.push_back(std::move(it->second.session));
                         it = sessions.erase(it);
                     } else {
@@ -114,7 +117,8 @@ void registerSessionRoutes(http::Server& srv, RemoteKind kind, HostState& state)
                     }
                 }
             }
-            active = std::any_of(sessions.begin(),sessions.end(),[&](auto& i){return i.second.owner == owner;});
+            active = std::any_of(sessions.begin(), sessions.end(),
+                                 [&](auto& i) { return i.second.owner == owner && sameNetwork(i.second); });
         }
         if (!kicked.empty()) {
             const std::string msg = "direction-switched";
@@ -216,7 +220,9 @@ void registerSessionRoutes(http::Server& srv, RemoteKind kind, HostState& state)
             } else if (needsCookie && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
-            } else if (isNetBird && (!state.netbird.listening || state.netbird.generation != nbGeneration)) {
+            } else if (isNetBird && (!state.netbird.listening || state.netbird.generation != nbGeneration ||
+                                     std::none_of(state.netbird.peers.begin(), state.netbird.peers.end(),
+                                                  [&](const auto& p) { return p.ip == owner; }))) {
                 rejectStatus = 403;
                 rejectMsg = "NetBird network changed.";
             } else {
@@ -308,7 +314,7 @@ void registerSessionRoutes(http::Server& srv, RemoteKind kind, HostState& state)
                   .set("sdp", sdp);
         reply(res, doc);
     });
-    auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
+    auto sessionRoute = [&, ownerOf, sameNetwork](const Req& r, Res& res) {
         std::shared_ptr<Session> session;
         std::string ip;
         std::string networkPath;
@@ -316,7 +322,8 @@ void registerSessionRoutes(http::Server& srv, RemoteKind kind, HostState& state)
         {
             std::lock_guard lock(mutex);
             auto i = sessions.find(r.segment);
-            if (i == sessions.end() || i->second.owner != ownerOf(r)) return replyError(res, "Session closed", 404);
+            if (i == sessions.end() || i->second.owner != ownerOf(r) || !sameNetwork(i->second))
+                return replyError(res, "Session closed", 404);
             session = i->second.session;
             ip = i->second.hostIP.empty() ? net.ip : i->second.hostIP;
             sessDirect = i->second.direct;

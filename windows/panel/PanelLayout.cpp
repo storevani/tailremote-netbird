@@ -514,10 +514,10 @@ void render(bool forceLayout) {
     std::wstring nbSub;
     if (!model.netbirdEnabled)
         nbSub = L"Off. Turn on to allow control from your NetBird devices.";
-    else if (model.netbirdListening)
-        nbSub = L"On at " + model.netbirdIp + L":7445. Only NetBird peers can connect.";
     else if (!model.netbirdError.empty())
         nbSub = model.netbirdError;
+    else if (model.netbirdListening)
+        nbSub = L"On at " + model.netbirdIp + L":7445. Only NetBird peers can connect.";
     else
         nbSub = L"Waiting for NetBird...";
     set(NbSubtitle, nbSub);

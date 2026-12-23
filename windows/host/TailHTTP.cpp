@@ -523,6 +523,7 @@ bool scopedAddressAssigned(const in_addr& ip, std::uint32_t ifIndex) {
     row.InterfaceIndex = ifIndex;
     return GetUnicastIpAddressEntry(&row) == NO_ERROR && row.DadState == IpDadStatePreferred;
 }
+} // namespace
 tv::netbird_scope::TcpScopeBlock tcpScopeState(std::uint32_t ifIndex) {
     PMIB_IPINTERFACE_TABLE table = nullptr;
     if (GetIpInterfaceTable(AF_INET, &table) != NO_ERROR || !table)
@@ -537,6 +538,7 @@ tv::netbird_scope::TcpScopeBlock tcpScopeState(std::uint32_t ifIndex) {
     FreeMibTable(table);
     return tv::netbird_scope::checkTcpScope(rows, true, ifIndex);
 }
+namespace {
 bool pinEgress(SOCKET s, std::uint32_t ifIndex) {
     DWORD idx = htonl(ifIndex);
     return setsockopt(s, IPPROTO_IP, IP_UNICAST_IF, reinterpret_cast<const char*>(&idx), sizeof(idx)) == 0;

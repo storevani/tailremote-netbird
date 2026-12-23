@@ -97,6 +97,7 @@ private:
     Display display_;
     Input input_;
     tailrtc_t* transport_ = nullptr;
+    bool scoped_ = false; // Pinned to one interface (NetBird): CGNAT candidates only.
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;
     CaptureFitPolicy fitPolicy_{};
     std::unique_ptr<VideoPipeline> video_;

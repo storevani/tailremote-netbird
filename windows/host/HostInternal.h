@@ -35,6 +35,7 @@ struct NetBirdLive {
     bool enabled = false;
     bool listening = false;
     std::string ip, fqdn, error;
+    std::string firewallError; // Set when the NetBird firewall rule could not be added.
     std::uint32_t ifIndex = 0;
     std::uint64_t generation = 0;
     std::vector<tv::netbird_scope::NetBirdPeerAddr> peers;
