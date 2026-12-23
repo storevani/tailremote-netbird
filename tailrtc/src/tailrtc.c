@@ -190,13 +190,24 @@ void tailrtc_free_resources(tailrtc_t *rtc)
     free(rtc);
 }
 
-tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
+static tailrtc_t *tailrtc_create_impl(const tailrtc_config_t *config, const char *local_ipv4)
 {
 #if defined(_WIN32)
     if (ensure_wsa_init() != 0) {
         return NULL;
     }
 #endif
+    struct in_addr ipv4;
+    ipv4.s_addr = htonl(INADDR_ANY);
+    if (local_ipv4) {
+        if (inet_pton(AF_INET, local_ipv4, &ipv4) != 1) {
+            return NULL;
+        }
+        const uint32_t host_addr = ntohl(ipv4.s_addr);
+        if ((host_addr >> 24) == 0 || (host_addr >> 24) >= 224) {
+            return NULL;
+        }
+    }
     if (tailrtc_srtp_global_init() != 0) {
         return NULL;
     }
@@ -263,7 +274,9 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     }
 
     int dual_stack = 0;
-    rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (!local_ipv4) {
+        rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
+    }
     if (tailrtc_sock_is_valid(rtc->sock)) {
         int v6only = 0;
         if (tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) == 0) {
@@ -294,14 +307,16 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
         struct sockaddr_in bind4;
         memset(&bind4, 0, sizeof(bind4));
         bind4.sin_family = AF_INET;
-        bind4.sin_addr.s_addr = htonl(INADDR_ANY);
+        bind4.sin_addr = ipv4;
         bind4.sin_port = 0;
         if (bind(rtc->sock, (struct sockaddr *)&bind4, sizeof(bind4)) != 0) {
             tailrtc_destroy(rtc);
             return NULL;
         }
         socklen_t alen4 = sizeof(bind4);
-        if (getsockname(rtc->sock, (struct sockaddr *)&bind4, &alen4) != 0) {
+        if (getsockname(rtc->sock, (struct sockaddr *)&bind4, &alen4) != 0 ||
+            (local_ipv4 && (alen4 != sizeof(bind4) || bind4.sin_family != AF_INET ||
+                            bind4.sin_addr.s_addr != ipv4.s_addr || bind4.sin_port == 0))) {
             tailrtc_destroy(rtc);
             return NULL;
         }
@@ -369,6 +384,16 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     }
 
     return rtc;
+}
+
+tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
+{
+    return tailrtc_create_impl(config, NULL);
+}
+
+tailrtc_t *tailrtc_create_bound_ipv4(const tailrtc_config_t *config, const char *local_ipv4)
+{
+    return local_ipv4 ? tailrtc_create_impl(config, local_ipv4) : NULL;
 }
 
 void tailrtc_destroy(tailrtc_t *rtc)

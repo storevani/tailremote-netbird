@@ -226,6 +226,10 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_network_mode_policy ../tests/windows/test_network_mode_policy.cpp)
   add_test(NAME test_network_mode_policy COMMAND test_network_mode_policy)
 
+  add_executable(test_netbird_adapter_evidence tests/test_netbird_adapter_evidence.cpp)
+  target_include_directories(test_netbird_adapter_evidence PRIVATE host)
+  add_test(NAME test_netbird_adapter_evidence COMMAND test_netbird_adapter_evidence)
+
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)
   add_test(NAME test_capture_fit COMMAND test_capture_fit)

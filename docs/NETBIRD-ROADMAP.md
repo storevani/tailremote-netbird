@@ -5,7 +5,7 @@ Base ban đầu: TailRemote 2.4.0, `f35f252`. Windows x64 trước; sau đó mac
 | PR | Phạm vi và tiêu chí nghiệm thu | Trạng thái |
 | --- | --- | --- |
 | 1 | Windows chỉ đọc NetBird: CLI tin cậy có giới hạn, panel/CLI phân biệt peer NetBird với máy đã xác minh TailRemote; test JSON và build Windows; không thay listener, routing, firewall hay Tailscale | Nhánh `feat/netbird-windows-discovery`; xem PR và Actions tương ứng |
-| 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: có contract/test thuần và chưa nối runtime. Chưa có NetBird Only |
+| 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: Direct mặc định tắt; có bộ đối chiếu adapter và thử socket UDP IPv4 riêng. Chưa bật NetBird Only |
 | 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Chưa bắt đầu |
 | 4 | UI/DPI/cảm ứng; Chrome Android và Safari iOS; phân biệt test mô phỏng với thiết bị thật | Chưa bắt đầu |
 | 5 | macOS arm64, kiểm tra Screen Recording/Accessibility, không đoán kết quả đồ họa từ CI | Chưa bắt đầu |
@@ -47,3 +47,37 @@ về bản cũ, kiểm tra cấu hình trước: bản cũ có thể tự mở D
 hình gốc chưa chuyển đổi. Direct chủ động bật vẫn kế thừa HTTP cũ, không
 đủ điều kiện dùng LAN công ty. NetBird Only, cách ly UDP và phân quyền
 ghép nối chưa được bật bởi thay đổi này.
+
+### Cổng nghiệm thu NetBird Only trên Windows
+
+1. **Danh tính adapter:** trạng thái CLI và địa chỉ là tín hiệu để đối chiếu, không phải
+   bằng chứng sở hữu adapter. Đối chiếu định danh adapter được xác nhận từ nguồn NetBird
+   với LUID/GUID và địa chỉ unicast hiện hành do Windows báo. Không chọn theo tên adapter,
+   dải IP hay default route; thiếu nguồn định danh hoặc có kết quả mơ hồ thì không mở.
+   Tại NetBird v0.85.2, [mã adapter](https://github.com/netbirdio/netbird/blob/v0.85.2/client/iface/device/device_windows.go)
+   lấy GUID thực từ LUID, nhưng [JSON status](https://github.com/netbirdio/netbird/blob/v0.85.2/client/status/status.go)
+   không cung cấp định danh đó. Xem [GetAdaptersAddresses](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getadaptersaddresses)
+   và [GetIfEntry2](https://learn.microsoft.com/en-us/windows/win32/api/netioapi/nf-netioapi-getifentry2).
+2. **Phạm vi truyền tải:** quản trị vẫn loopback. TCP/signaling phải giới hạn trước khi
+   gọi listen. Media phải giới hạn socket UDP thật, ở cả chiều gửi và nhận; chỉ lọc
+   candidate SDP là không đủ. Xác minh interface đầu vào, địa chỉ nguồn đầu ra và cấm
+   dùng wildcard, tự đổi sang IPv6 hoặc relay chưa được duyệt. Winsock mô tả các tùy chọn
+   datagram [IP_IFLIST và IP_UNICAST_IF](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options);
+   đây chưa phải bằng chứng trên Windows thật.
+3. **Mất phạm vi:** khi NetBird đổi adapter, IP, profile hoặc ngắt, vô hiệu hóa thế hệ
+   đang dùng, đóng toàn bộ endpoint/phiên thuộc thế hệ đó, giữ quản trị tại máy.
+   Khi có lại kết nối phải xác minh từ đầu; không thay thế bằng LAN hoặc Tailscale.
+4. **Thử trên VM/mạng được phép:** cùng một máy có NetBird, Tailscale và LAN; mỗi
+   đường thử riêng TCP/signaling, UDP/ICE và phiên WebRTC thật. NetBird có đúng quyền
+   mới kết nối được; LAN/Tailscale không gọi được qua NetBird Only. Lặp khi NetBird
+   ngắt, đổi IP hoặc profile, khi IPv6 hoạt động; kiểm tra phiên cũ đã đóng và cấu hình
+   LAN không tự bị thay đổi. Không dùng kết quả test thuần hay chỉ xem SDP để đánh
+   dấu tiêu chí này đạt.
+
+Kiểm thử chuẩn bị: `test_netbird_adapter_evidence` dùng mẫu tổng hợp để từ chối
+adapter trùng, không rõ chủ sở hữu, ô địa chỉ không ưu tiên và dữ liệu không
+đồng nhất thế hệ. Không đọc adapter thật và không cấp quyền. `test_bound_ipv4`
+kiểm tra socket UDP thật trên loopback, không wildcard/fallback; chưa được Host
+gọi và không chứng minh packet đến từ đúng interface. Luồng TailRTC mặc định,
+bao gồm Tailscale, không đổi. Vẫn cần bộ thu Windows và đủ bốn cổng nghiệm thu
+trước khi chuyển NetBird Only sang khả dụng.

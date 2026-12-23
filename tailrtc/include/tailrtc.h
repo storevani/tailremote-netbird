@@ -87,6 +87,15 @@ typedef struct tailrtc_stats_s {
 tailrtc_t *tailrtc_create(const tailrtc_config_t *config);
 
 /*
+ * Opt-in IPv4-only bind to an explicit local unicast address (dotted quad).
+ * Returns NULL for invalid/unspecified addresses or any bind failure, without
+ * falling back to a wildcard or IPv6. This does not select or authenticate
+ * an ingress interface, peer, or route; the caller still controls ICE offers,
+ * advertised host candidates, authorization, and network lifecycle.
+ */
+tailrtc_t *tailrtc_create_bound_ipv4(const tailrtc_config_t *config, const char *local_ipv4);
+
+/*
  * Stops the background I/O thread, closes the socket, and frees all resources.
  * Safe to call with NULL.
  */
