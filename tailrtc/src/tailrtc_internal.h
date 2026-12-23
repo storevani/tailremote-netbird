@@ -494,6 +494,24 @@ typedef struct tailrtc_rtp_hist_entry_s {
     uint8_t data[TAILRTC_SLAB_SLOT_SIZE];
 } tailrtc_rtp_hist_entry_t;
 
+/*
+ * Ingress interface scope decision for one datagram. Fail closed: a scoped
+ * socket accepts only when packet info was present and both the arrival
+ * interface index and header destination match the scope exactly.
+ */
+static inline int tailrtc_scope_accept(uint32_t want_ifindex, uint32_t want_addr_be,
+                                       int have_info, uint32_t got_ifindex,
+                                       uint32_t got_addr_be)
+{
+    return want_ifindex != 0 && have_info && got_ifindex == want_ifindex &&
+           got_addr_be == want_addr_be;
+}
+
+ssize_t tailrtc_recv_datagram(tailrtc_t *rtc, void *buf, size_t len,
+                              struct sockaddr *from, socklen_t *from_len);
+#define TAILRTC_RECV_SCOPE_REJECTED ((ssize_t)-2) /* counted in scope_rejected */
+#define TAILRTC_RECV_DROPPED ((ssize_t)-3)        /* truncated; not counted */
+
 struct tailrtc_s {
     tailrtc_config_t config;
 
@@ -506,6 +524,13 @@ struct tailrtc_s {
     int wake_pipe[2];
 #endif
     _Atomic int tailscale_only;
+    /* Interface scope (tailrtc_create_scoped_ipv4); 0 = unscoped. */
+    uint32_t scope_ifindex;
+    uint32_t scope_addr_be;
+    _Atomic uint64_t scope_rejected;
+#if defined(_WIN32)
+    void *wsa_recvmsg; /* LPFN_WSARECVMSG, only set for scoped sockets */
+#endif
 
     char local_ufrag[16];
     char local_pwd[32];

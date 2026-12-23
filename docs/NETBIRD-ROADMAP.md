@@ -5,7 +5,7 @@ Base ban đầu: TailRemote 2.4.0, `f35f252`. Windows x64 trước; sau đó mac
 | PR | Phạm vi và tiêu chí nghiệm thu | Trạng thái |
 | --- | --- | --- |
 | 1 | Windows chỉ đọc NetBird: CLI tin cậy có giới hạn, panel/CLI phân biệt peer NetBird với máy đã xác minh TailRemote; test JSON và build Windows; không thay listener, routing, firewall hay Tailscale | Nhánh `feat/netbird-windows-discovery`; xem PR và Actions tương ứng |
-| 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: Direct mặc định tắt; có bộ đối chiếu adapter và thử socket UDP IPv4 riêng. Chưa bật NetBird Only |
+| 2 | Chế độ rõ ràng, LAN opt-in; xác minh interface cho HTTP/signaling và UDP/ICE; fail closed nếu đổi IP/mất NetBird; LAN không dùng lại quyền NetBird | Nhánh `feat/netbird-network-policy`: Direct mặc định tắt; có bộ đối chiếu adapter, socket UDP ghim theo interface cả hai chiều, inventory adapter Windows và bộ theo dõi thế hệ phạm vi. Chưa nối vào Host, chưa có nguồn định danh NetBird tin cậy nên NetBird Only vẫn chưa khả dụng; TCP/HTTP/signaling chưa giới hạn |
 | 3 | Ghép nối ngắn hạn, tin cậy thiết bị, thu hồi và ngắt phiên; kiểm tra quyền riêng cho xem, input, tệp và clipboard | Chưa bắt đầu |
 | 4 | UI/DPI/cảm ứng; Chrome Android và Safari iOS; phân biệt test mô phỏng với thiết bị thật | Chưa bắt đầu |
 | 5 | macOS arm64, kiểm tra Screen Recording/Accessibility, không đoán kết quả đồ họa từ CI | Chưa bắt đầu |
@@ -81,3 +81,32 @@ kiểm tra socket UDP thật trên loopback, không wildcard/fallback; chưa đ�
 gọi và không chứng minh packet đến từ đúng interface. Luồng TailRTC mặc định,
 bao gồm Tailscale, không đổi. Vẫn cần bộ thu Windows và đủ bốn cổng nghiệm thu
 trước khi chuyển NetBird Only sang khả dụng.
+
+### Phần đã thêm sau bàn giao (chưa nối vào Host)
+
+- **UDP theo interface:** `tailrtc_create_scoped_ipv4(config, ipv4, if_index)` bind
+  đúng một IPv4 và ghim interface ở chiều gửi (Linux `SO_BINDTOIFINDEX`, cần
+  CAP_NET_RAW; Windows `IP_UNICAST_IF`; Apple `IP_BOUND_IF`). Chiều nhận: mọi
+  datagram phải có `IP_PKTINFO` đúng interface và đúng địa chỉ đích, nếu không thì
+  bị bỏ và đếm qua `tailrtc_scope_rejected`; thiếu packet info cũng bị bỏ. Interface
+  không tồn tại thì tạo thất bại (Linux chấp nhận ghim vào index không tồn tại nên
+  phải tự kiểm tra). `test_scoped_ipv4` chạy socket thật trên loopback: nhận đúng
+  interface, bỏ gói khi phạm vi là interface khác, và trên Linux không nhận gói
+  loopback khi ghim sang interface khác. Đường TailRTC mặc định và Tailscale không đổi.
+  Chưa kiểm chứng trên Windows thật.
+- **Inventory Windows:** `collectAdapterInventory` đọc mọi adapter IPv4 (kể cả
+  adapter tắt) bằng `GetAdaptersAddresses`, lấy GUID từ LUID bằng
+  `ConvertInterfaceLuidToGuid`, đánh dấu địa chỉ preferred theo `DadState` và trả
+  `IfIndex` để ghim UDP. Lỗi API hoặc thiếu GUID thì inventory không đầy đủ. Chỉ mới
+  kiểm tra biên dịch bằng MinGW.
+- **Vòng đời phạm vi:** `ScopeLifecycle` cấp thế hệ mới khi xác minh, thu hồi thế
+  hệ cũ khi mất NetBird hoặc đổi adapter, IP, interface index hay profile; xác minh
+  lại cùng adapter vẫn được thế hệ mới, không bao giờ dùng lại thế hệ cũ.
+- **Nguồn định danh adapter:** NetBird v0.85.2 yêu cầu GUID mặc định cố định
+  `{f2f29e61-d91f-4d76-8151-119b20c4bdeb}` khi tạo TUN (`device_windows.go`), chỉ test
+  mới đổi qua `CustomWindowsGUIDString`. Theo quyết định ở PR2, hằng số GUID không
+  được coi là bằng chứng sở hữu, vì tiến trình khác có quyền quản trị có thể chiếm
+  GUID đó khi NetBird không chạy. Cần một nguồn từ chính NetBird (daemon/gRPC hoặc
+  bản NetBird về sau) trước khi đặt `ownershipVerified`.
+- **Còn thiếu cho NetBird Only:** giới hạn listener TCP/HTTP/signaling theo interface,
+  nối các phần trên vào Host, lọc candidate ICE, và toàn bộ cổng nghiệm thu 4 trên VM.

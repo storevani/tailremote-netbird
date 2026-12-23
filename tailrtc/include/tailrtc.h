@@ -96,6 +96,27 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config);
 tailrtc_t *tailrtc_create_bound_ipv4(const tailrtc_config_t *config, const char *local_ipv4);
 
 /*
+ * Opt-in IPv4 socket scoped to one local unicast address AND one interface
+ * index (if_index > 0). Creation fails closed, never falling back to a
+ * wildcard, IPv6 or another interface, when the address is invalid, is not
+ * currently assigned to that interface (Windows: not DAD-preferred), or the
+ * OS refuses any scoping option:
+ *   - egress: Linux SO_BINDTOIFINDEX (CAP_NET_RAW needed before Linux 5.7),
+ *     Windows IP_UNICAST_IF, Apple IP_BOUND_IF;
+ *   - ingress: every datagram must carry IP_PKTINFO with this interface index
+ *     and destination address, else it is dropped and counted (see
+ *     tailrtc_scope_rejected). Missing packet info is a rejection; truncated
+ *     datagrams are dropped without being counted.
+ * This does not authenticate peers, filter ICE candidates or follow network
+ * changes: the caller must destroy the session when the scope changes.
+ */
+tailrtc_t *tailrtc_create_scoped_ipv4(const tailrtc_config_t *config, const char *local_ipv4,
+                                      uint32_t if_index);
+
+/* Datagrams dropped by the interface scope check (0 for unscoped sessions). */
+uint64_t tailrtc_scope_rejected(const tailrtc_t *rtc);
+
+/*
  * Stops the background I/O thread, closes the socket, and frees all resources.
  * Safe to call with NULL.
  */

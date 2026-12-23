@@ -112,6 +112,19 @@ jobs:
           python tests/windows/test_http_contract.py --host "$httpHost"
           if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
 
+      - name: Run TailRTC socket-scope tests on Windows
+        shell: pwsh
+        run: |
+          # The host build forces TAILRTC_BUILD_TESTS OFF, so build these two
+          # real-socket tests separately against the same Mbed TLS cache.
+          $dir = Join-Path $env:RUNNER_TEMP 'tailrtc-socket-tests'
+          cmake -S tailrtc -B $dir -A x64 -DTAILRTC_CRYPTO_BACKEND=mbedtls -DTAILRTC_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { throw 'TailRTC test configure failed' }
+          cmake --build $dir --config Release --parallel --target test_bound_ipv4 test_scoped_ipv4
+          if ($LASTEXITCODE -ne 0) { throw 'TailRTC socket test build failed' }
+          ctest --test-dir $dir -C Release -R '^test_(bound|scoped)_ipv4$' --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'TailRTC socket-scope tests failed' }
+
 
       - name: Package unsigned portable fork trial
         shell: pwsh
@@ -139,6 +152,11 @@ jobs:
             'updater=disabled'
             'test_environment=isolated_only'
           ) | Set-Content -Encoding ascii -LiteralPath (Join-Path $stage 'BUILD.txt')
+          $sums = Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
+            $rel = $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $rel"
+          }
+          $sums | Set-Content -Encoding ascii -LiteralPath (Join-Path $stage 'SHA256SUMS.txt')
           $zip = Join-Path $package 'tailremote-netbird-windows-x64-unsigned.zip'
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
           "$((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash)  $([IO.Path]::GetFileName($zip))" |
