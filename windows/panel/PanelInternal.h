@@ -58,6 +58,7 @@ enum ID {
     Copy = 11,
     Login = 13,
     RemoteUnlock = 15,
+    NetBirdInfo = 19,
     TabTailscale = 20,
     TabDirect = 21,
     DirToggle = 22,

@@ -1,9 +1,146 @@
 #include "BrowserSelect.h"
+#include "NetBird.h"
+#include <cwchar>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include "PanelState.h"
 #include "WinFs.h"
 
 namespace panel_ui {
 namespace {
+
+constexpr int kNetBirdPrevious = 4101;
+constexpr int kNetBirdNext = 4102;
+constexpr size_t kPeersPerPage = 3;
+
+struct NetBirdRead {
+    std::mutex mutex;
+    std::optional<tv::NetBirdStatus> result;
+};
+
+struct NetBirdDialog {
+    std::shared_ptr<NetBirdRead> read;
+    std::optional<tv::NetBirdStatus> snapshot;
+    size_t page = 0;
+};
+
+std::wstring netBirdDisplayValue(const std::string &value) {
+    auto text = tv::i18n::toWide(value);
+    if (text.size() > 72) {
+        text.resize(69);
+        text += L"...";
+    }
+    return text;
+}
+
+void drawNetBirdDialog(HWND dlg, const NetBirdDialog &state) {
+    std::wstring body = L"Reading the locally installed NetBird client...";
+    bool previous = false, next = false;
+    if (state.snapshot) {
+        const auto &s = *state.snapshot;
+        body = L"NetBird: " + tv::i18n::toWide(tv::netBirdStateLabel(s.state));
+        if (!s.name.empty()) body += L"\nDNS: " + netBirdDisplayValue(s.name);
+        if (!s.ip.empty()) body += L"\nIPv4: " + netBirdDisplayValue(s.ip);
+        if (!s.ipv6.empty()) body += L"\nIPv6: " + netBirdDisplayValue(s.ipv6);
+
+        if (!s.peers.empty()) {
+            const size_t first = state.page * kPeersPerPage;
+            const size_t end = std::min(first + kPeersPerPage, s.peers.size());
+            previous = first != 0;
+            next = end < s.peers.size();
+            body += L"\n\nNetBird peers (" + std::to_wstring(first + 1) + L"-" +
+                    std::to_wstring(end) + L" of " + std::to_wstring(s.peers.size()) + L"):";
+            for (size_t i = first; i < end; ++i) {
+                const auto &p = s.peers[i];
+                body += L"\n\n" + (p.name.empty() ? std::wstring(L"Unnamed peer") : netBirdDisplayValue(p.name));
+                if (!p.ip.empty()) body += L"\nIPv4: " + netBirdDisplayValue(p.ip);
+                if (!p.ipv6.empty()) body += L"\nIPv6: " + netBirdDisplayValue(p.ipv6);
+                if (!p.status.empty()) body += L"\n" + netBirdDisplayValue(p.status);
+                if (!p.connectionType.empty()) body += L"  " + netBirdDisplayValue(p.connectionType);
+                if (p.latencyMs) {
+                    wchar_t latency[48]{};
+                    std::swprintf(latency, ARRAYSIZE(latency), L"  %.1f ms", *p.latencyMs);
+                    body += latency;
+                }
+            }
+        } else if (s.state == tv::NetBirdState::Connected) {
+            body += L"\n\nNo peers reported.";
+        }
+    }
+    SendMessageW(dlg, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, reinterpret_cast<LPARAM>(body.c_str()));
+    SendMessageW(dlg, TDM_ENABLE_BUTTON, kNetBirdPrevious, previous);
+    SendMessageW(dlg, TDM_ENABLE_BUTTON, kNetBirdNext, next);
+}
+
+HRESULT CALLBACK netBirdDialogCallback(HWND dlg, UINT msg, WPARAM param, LPARAM, LONG_PTR data) {
+    auto &state = *reinterpret_cast<NetBirdDialog *>(data);
+    if (msg == TDN_CREATED) {
+        drawNetBirdDialog(dlg, state);
+    } else if (msg == TDN_TIMER && !state.snapshot) {
+        // Never wait on the read or on a mutex from the panel message thread.
+        {
+            std::unique_lock lock(state.read->mutex, std::try_to_lock);
+            if (!lock.owns_lock() || !state.read->result) return S_OK;
+            state.snapshot = std::move(state.read->result);
+        }
+        drawNetBirdDialog(dlg, state);
+    } else if (msg == TDN_BUTTON_CLICKED && (param == kNetBirdPrevious || param == kNetBirdNext)) {
+        if (state.snapshot && param == kNetBirdPrevious && state.page > 0) --state.page;
+        if (state.snapshot && param == kNetBirdNext &&
+            (state.page + 1) * kPeersPerPage < state.snapshot->peers.size()) ++state.page;
+        drawNetBirdDialog(dlg, state);
+        return S_FALSE;
+    }
+    return S_OK;
+}
+
+void showNetBirdStatus(HWND owner) {
+    // The owner is modal. Reuse an unfinished read if the dialog is dismissed
+    // and reopened quickly, rather than running multiple CLI processes.
+    static std::shared_ptr<NetBirdRead> inFlight;
+    static bool showing = false;
+    if (showing) return;
+    bool finished = false;
+    if (inFlight) {
+        std::unique_lock lock(inFlight->mutex, std::try_to_lock);
+        finished = lock.owns_lock() && inFlight->result.has_value();
+    }
+    if (!inFlight || finished) {
+        inFlight = std::make_shared<NetBirdRead>();
+        std::thread([worker = inFlight] {
+            auto result = tv::readNetBird();
+            std::lock_guard lock(worker->mutex);
+            worker->result = std::move(result);
+        }).detach();
+    }
+
+    NetBirdDialog state{inFlight, std::nullopt, 0};
+    const TASKDIALOG_BUTTON buttons[] = {{kNetBirdPrevious, L"Previous"}, {kNetBirdNext, L"Next"}};
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof cfg;
+    cfg.hwndParent = owner;
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_CALLBACK_TIMER;
+    cfg.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    cfg.pszWindowTitle = L"TailRemote - NetBird";
+    cfg.pszMainInstruction = L"NetBird network status";
+    cfg.pszContent = L"Reading the locally installed NetBird client...";
+    cfg.pszFooter = L"Read-only snapshot (up to 512 peers). Not verified as TailRemote hosts.";
+    cfg.cButtons = ARRAYSIZE(buttons);
+    cfg.pButtons = buttons;
+    cfg.nDefaultButton = IDCLOSE;
+    cfg.cxWidth = 320;
+    cfg.pfCallback = netBirdDialogCallback;
+    cfg.lpCallbackData = reinterpret_cast<LONG_PTR>(&state);
+    showing = true;
+    const auto hr = TaskDialogIndirect(&cfg, nullptr, nullptr, nullptr);
+    showing = false;
+    if (FAILED(hr)) {
+        MessageBoxW(owner, L"Could not open the NetBird status dialog. Try 'tailremote netbird'.",
+                    L"TailRemote - NetBird", MB_ICONWARNING);
+    }
+}
+
 std::wstring toLowerCopy(std::wstring_view s) {
     std::wstring out(s);
     for (auto &ch : out)
@@ -559,6 +696,9 @@ void activate(int id) {
         }
         return;
     }
+    case NetBirdInfo:
+        showNetBirdStatus(window);
+        return;
     case FooterVersion: {
         const bool isInFlight = dialogs.updateApplyBusy || model.updateState == "downloading" ||
                                 model.updateState == "verifying" || model.updateState == "installing";

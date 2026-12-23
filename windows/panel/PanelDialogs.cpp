@@ -445,6 +445,11 @@ void openVddDialog() {
 // --- Software Update ---
 
 void startUpdateCheck(bool manual) {
+    if (!tv::updater::kUpdatesEnabled) {
+        if (manual) MessageBoxW(mainWindow, tv::i18n::toWide(tv::updater::kUpdatesDisabledMessage).c_str(),
+                                T(tv::i18n::Key::UpdateCheckFailedTitle).c_str(), MB_ICONINFORMATION);
+        return;
+    }
     if (dialogs.updateCheckBusy || dialogs.updateApplyBusy ||
         model.updateState == "downloading" || model.updateState == "verifying" || model.updateState == "installing")
         return;
@@ -477,6 +482,7 @@ void startUpdateCheck(bool manual) {
 }
 
 void promptAvailableUpdate() {
+    if (!tv::updater::kUpdatesEnabled) return;
     if (dialogs.updatePromptOpen || dialogs.updateApplyBusy || model.updateState != "available")
         return;
     dialogs.updatePromptOpen = true;
@@ -526,6 +532,7 @@ void promptAvailableUpdate() {
 }
 
 void startUpdateInstall() {
+    if (!tv::updater::kUpdatesEnabled) return;
     if (dialogs.updateApplyBusy) return;
     dialogs.updateApplyBusy = true;
     model.updateState = "downloading";

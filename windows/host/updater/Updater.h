@@ -7,6 +7,8 @@
 
 namespace tv::updater {
 
+inline constexpr bool kUpdatesEnabled = false;
+inline constexpr char kUpdatesDisabledMessage[] = "Updates are disabled in this TailRemote NetBird build. Use a verified fork build.";
 inline constexpr const wchar_t* kManifestUrl = L"https://updates.tailremote.com/latest.json";
 
 struct UpdateInfo {

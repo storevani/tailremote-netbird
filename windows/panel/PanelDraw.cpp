@@ -110,6 +110,11 @@ static void drawControl(int id) {
             drawText(name, fmtSemiBold.Get(), pxf(8.0f), 0.0f, float(bw) - pxf(16.0f), float(bh), fg,
                      DWRITE_TEXT_ALIGNMENT_CENTER);
         }
+    } else if (id == NetBirdInfo) {
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(6.0f),
+                      pressed ? tint : hot ? btnHover : card, line, 1.0f, 1.0f);
+        drawText(control.text, fmtSmall.Get(), pxf(3.0f), 0.0f, float(bw) - pxf(6.0f), float(bh),
+                 ink, DWRITE_TEXT_ALIGNMENT_CENTER);
     } else if (id == DirResetBtn) {
         COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : card;
         COLORREF edge = !enabled ? line : hot ? muted : line;
@@ -590,6 +595,7 @@ void paint() {
                       pxf(float(devicesCardHeight())), pxf(14.0f), card, line, borderAlpha);
 
         drawControl(SectionLabel);
+        drawControl(NetBirdInfo);
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);

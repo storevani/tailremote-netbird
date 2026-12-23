@@ -182,6 +182,22 @@ int testServiceDirectoryTrust() {
 } // namespace
 
 int main() {
+    {
+        const auto check = updater::checkForUpdates("en", true, "", L"http://127.0.0.1:1/latest.json");
+        CHECK(!check.ok);
+        CHECK(!check.updateAvailable);
+        CHECK(check.error == updater::kUpdatesDisabledMessage);
+        updater::RemoteManager manager;
+        manager.checkAsync("en", "");
+        CHECK(!manager.installAvailable(false, 0, "en"));
+        CHECK(manager.snapshot().phase == updater::RemotePhase::Idle);
+        bool started = false;
+        const auto result = updater::downloadAndApplyUpdate({}, false, 0, [&](updater::ApplyStage) { started = true; });
+        CHECK(!result.ok);
+        CHECK(!started);
+        CHECK(result.error == updater::kUpdatesDisabledMessage);
+    }
+
     // 1. Updater publisher allowlist pinning
     {
         const updater::SignerIdentity evSelf{L"Red Dawn Digital LLC", L"Red Dawn Digital LLC", L"Red Dawn Digital LLC"};

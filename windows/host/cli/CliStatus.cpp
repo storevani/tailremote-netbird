@@ -1,6 +1,7 @@
 #include "CliInternal.h"
 #include "DirectNetwork.h"
 #include "Tailnet.h"
+#include "NetBird.h"
 #include "media/VirtualDisplayPolicy.h"
 #include <windows.h>
 #include <algorithm>
@@ -311,6 +312,38 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     }
     std::fflush(stdout);
     return 0;
+}
+
+
+int runNetBirdStatus() {
+    const auto status = readNetBird();
+    std::fprintf(stdout, "NetBird: %s\n", netBirdStateLabel(status.state));
+    if (!status.name.empty()) std::fprintf(stdout, "DNS:     %s\n", status.name.c_str());
+    if (!status.ip.empty()) std::fprintf(stdout, "IPv4:    %s\n", status.ip.c_str());
+    if (!status.ipv6.empty()) std::fprintf(stdout, "IPv6:    %s\n", status.ipv6.c_str());
+    if (!status.peers.empty()) {
+        std::fputs("NetBird peers (up to 512; TailRemote host status not verified):\n", stdout);
+        for (const auto &peer : status.peers) {
+            std::fprintf(stdout, "  %s", peer.name.empty() ? "Unnamed peer" : peer.name.c_str());
+            if (!peer.ip.empty()) std::fprintf(stdout, "  IPv4: %s", peer.ip.c_str());
+            if (!peer.ipv6.empty()) std::fprintf(stdout, "  IPv6: %s", peer.ipv6.c_str());
+            if (!peer.status.empty()) std::fprintf(stdout, "  %s", peer.status.c_str());
+            if (!peer.connectionType.empty()) std::fprintf(stdout, "  %s", peer.connectionType.c_str());
+            if (peer.latencyMs) std::fprintf(stdout, "  %.1f ms", *peer.latencyMs);
+            std::fputc('\n', stdout);
+        }
+    } else if (status.state == NetBirdState::Connected) {
+        std::fputs("No peers reported.\n", stdout);
+    }
+    std::fflush(stdout);
+    switch (status.state) {
+    case NetBirdState::Connected:
+    case NetBirdState::Connecting:
+    case NetBirdState::Disconnected:
+        return 0;
+    default:
+        return 1;
+    }
 }
 
 int runStatus() {

@@ -8,6 +8,7 @@ int fail(const std::string& msg);
 std::optional<JsonDoc> fetchStatus();
 int emitStatus(const JsonDoc& statusDoc, bool includePeers);
 int runStatus();
+int runNetBirdStatus();
 int runStart();
 int runStop();
 } // namespace tv::cli
