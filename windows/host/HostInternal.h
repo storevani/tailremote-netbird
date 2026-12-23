@@ -109,6 +109,7 @@ void expireAuthFailures(HostState& state);
 void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state);
 void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state);
 void registerNetBirdAdminRoutes(http::Server& srv, HostState& state);
+void loadDeviceGrants(HostState& state);
 void registerPeersRoute(http::Server& server, HostState& state, ProgressiveDiscovery& progDisc,
                         std::atomic<bool>& quitting, std::function<void()> onLocalRequest = {});
 } // namespace tv::host_detail

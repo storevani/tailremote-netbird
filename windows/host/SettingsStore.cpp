@@ -534,6 +534,46 @@ std::string readLocalKey(const std::wstring& pathOverride) {
     return isValidLocalKey(raw) ? raw : std::string{};
 }
 
+static std::wstring defaultDeviceGrantsPath() {
+    auto settingsPath = resolveSettingsPath();
+    if (settingsPath.empty()) return {};
+    return fs::join(fs::parentPath(settingsPath), L"device-grants.txt");
+}
+
+bool writeDeviceGrants(std::string_view text, std::string* err) {
+    if (text.size() > 64 * 1024) {
+        if (err) *err = "Device grants too large";
+        return false;
+    }
+    std::lock_guard lock(gSettingsMutex);
+    const std::wstring path = defaultDeviceGrantsPath();
+    const std::wstring parent = fs::parentPath(path);
+    if (path.empty() || parent.empty() || isPathReparsePoint(parent) || isPathReparsePoint(path)) {
+        if (err) *err = "Invalid device grants path";
+        return false;
+    }
+    if (!createPrivateDirectory(parent) || !ensurePrivateMachineDirAcl(parent, path, true)) {
+        if (err) *err = "Could not secure device grants directory";
+        return false;
+    }
+    if (!writeAtomicNoReparse(path, std::string(text), "device grants file", err)) return false;
+    if (!securePathHandle(path, false, true)) {
+        if (err) *err = "Could not secure device grants file";
+        return false;
+    }
+    return true;
+}
+
+std::string readDeviceGrants() {
+    std::lock_guard lock(gSettingsMutex);
+    const std::wstring path = defaultDeviceGrantsPath();
+    const std::wstring parent = fs::parentPath(path);
+    if (path.empty() || parent.empty() || isPathReparsePoint(parent) || isPathReparsePoint(path)) return {};
+    if (GetFileAttributesW(parent.c_str()) != INVALID_FILE_ATTRIBUTES &&
+        !ensurePrivateMachineDirAcl(parent, path, true)) return {};
+    return readFileBytes(path);
+}
+
 void removeLocalKey(std::string_view expectedKey, const std::wstring& pathOverride) {
     const std::wstring path = pathOverride.empty() ? defaultLocalKeyPath() : pathOverride;
     if (path.empty() || isPathReparsePoint(path)) return;

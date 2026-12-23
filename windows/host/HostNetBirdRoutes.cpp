@@ -4,6 +4,7 @@
 // registered here: redeeming a code needs the scoped NetBird listener, which
 // stays off until NetBird Only can be verified.
 #include "HostInternal.h"
+#include "SettingsStore.h"
 
 #include <charconv>
 #include <chrono>
@@ -59,12 +60,28 @@ std::optional<std::uint64_t> parseDeviceId(std::string_view s) {
     return id;
 }
 
+// Persist after every grant change, outside test hosts. A failed write keeps
+// the in-memory state (the change already applied) and is reported.
+bool persistGrantsLocked(HostState& state) {
+    if (state.test) return true;
+    return settings::writeDeviceGrants(state.grants.serialize());
+}
+
 void noStore(Res& res) {
     res.set_header("Cache-Control", "no-store");
     res.set_header("X-Content-Type-Options", "nosniff");
 }
 
 } // namespace
+
+void loadDeviceGrants(HostState& state) {
+    if (state.test) return;
+    const auto text = settings::readDeviceGrants();
+    if (text.empty()) return;
+    std::lock_guard lock(state.grantsMutex);
+    // A corrupt or tampered file restores nothing: no device stays paired.
+    (void)state.grants.restore(text, unixNow());
+}
 
 void registerNetBirdAdminRoutes(http::Server& srv, HostState& state) {
     srv.Post("/api/netbird/pairing", [&state](const Req& r, Res& res) {
@@ -130,7 +147,8 @@ void registerNetBirdAdminRoutes(http::Server& srv, HostState& state) {
         const auto dropped = state.grants.revoke(*id);
         if (state.grants.list().size() == before) return replyError(res, "Unknown device", 404);
         auto out = MutJsonDoc::object();
-        out.root().set("revokedSessions", static_cast<std::uint64_t>(dropped.size()));
+        out.root().set("revokedSessions", static_cast<std::uint64_t>(dropped.size()))
+            .set("saved", persistGrantsLocked(state));
         reply(res, out);
     });
     srv.Post("/api/netbird/devices/{id}/capabilities", [&state](const Req& r, Res& res) {
@@ -144,7 +162,8 @@ void registerNetBirdAdminRoutes(http::Server& srv, HostState& state) {
         const auto dropped = state.grants.setCapabilities(*id, *caps);
         if (!dropped) return replyError(res, "Unknown device", 404);
         auto out = MutJsonDoc::object();
-        out.root().set("endedSessions", static_cast<std::uint64_t>(dropped->size()));
+        out.root().set("endedSessions", static_cast<std::uint64_t>(dropped->size()))
+            .set("saved", persistGrantsLocked(state));
         reply(res, out);
     });
 }

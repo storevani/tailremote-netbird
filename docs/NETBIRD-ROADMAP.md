@@ -140,9 +140,11 @@ trước khi chuyển NetBird Only sang khả dụng.
 - **Route quản trị tại máy:** `POST /api/netbird/pairing`, `POST /api/netbird/pairing/cancel`,
   `GET /api/netbird/devices`, `POST /api/netbird/devices/{id}/revoke` và
   `/capabilities`. Chỉ nhận request loopback có local key và đúng Origin, trả
-  `Cache-Control: no-store`; danh sách thiết bị không chứa bí mật. Grant hiện chỉ ở
-  bộ nhớ. Chưa có route đổi mã từ xa vì listener NetBird chưa mở.
+  `Cache-Control: no-store`; danh sách thiết bị không chứa bí mật. Grant được ghi vào
+  `device-grants.txt` cạnh `local.key` (cùng ACL riêng, ghi nguyên tử), nạp lại khi
+  khởi động; tệp hỏng thì không khôi phục thiết bị nào. Host thử nghiệm không ghi.
+  Chưa có route đổi mã từ xa vì listener NetBird chưa mở.
 - **Còn thiếu:** route đổi mã và phiên trên listener NetBird, nối quyền vào WebRTC/input/
-  tệp/clipboard, panel, ghi tệp grant qua ProtectedFs,
+  tệp/clipboard, panel,
   giới hạn tốc độ theo peer, HTTPS tin cậy và khóa riêng cho LAN trước khi cân nhắc
   LAN công ty.

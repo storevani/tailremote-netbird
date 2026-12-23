@@ -28,4 +28,9 @@ void removeLocalKey(std::string_view expectedKey = {}, const std::wstring& pathO
 bool refreshLocalKeyAcl(const std::wstring& pathOverride = {}, bool onlyIfUserChanged = false);
 bool verifyLocalKeyAcl(const std::wstring& path, bool checkRead = true);
 
+// Paired-device grants (credential digests only, never secrets), stored next
+// to local.key with the same private directory ACL and atomic replace.
+bool writeDeviceGrants(std::string_view text, std::string* err = nullptr);
+std::string readDeviceGrants(); // {} when missing or unreadable.
+
 } // namespace tv::settings
