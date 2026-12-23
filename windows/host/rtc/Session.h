@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <cstdint>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,10 +45,18 @@ struct SessionDiag {
     uint64_t connectedAtMs = 0;
 };
 
+// NetBird sessions pin their UDP socket to one IPv4 and interface
+// (tailrtc_create_scoped_ipv4). Empty = default dual-stack socket.
+struct TransportScope {
+    std::string ipv4;
+    uint32_t ifIndex = 0;
+};
+
 class Session {
 public:
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false,
-            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr);
+            Input::InputSink inputSink = nullptr, void* inputSinkCtx = nullptr,
+            TransportScope scope = {});
     ~Session();
     bool valid() const { return transport_ != nullptr; }
 
@@ -88,6 +97,7 @@ private:
     Display display_;
     Input input_;
     tailrtc_t* transport_ = nullptr;
+    bool scoped_ = false; // Pinned to one interface (NetBird): CGNAT candidates only.
     tailrtc_video_codec_t negotiatedCodec_ = TAILRTC_CODEC_H264;
     CaptureFitPolicy fitPolicy_{};
     std::unique_ptr<VideoPipeline> video_;

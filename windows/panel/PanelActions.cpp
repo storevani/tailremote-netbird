@@ -364,6 +364,8 @@ void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs
                         tsAiCopied = true;
                     if (timerId == 13)
                         dirAiCopied = true;
+                    if (timerId == 15)
+                        nbCopied = true;
                     if (timerId) {
                         SetTimer(window, timerId, durationMs, nullptr);
                         render();
@@ -462,6 +464,78 @@ void toggleDirectOptimistic(bool next) {
         DestroyWindow(portWindow);
     render();
     pumpDirectToggleQueue();
+}
+
+void toggleNetBirdControl() {
+    // Optimistic: the switch moves at once; the host's answer follows.
+    const bool next = desiredNetBirdEnabled.value_or(!model.netbirdEnabled);
+    desiredNetBirdEnabled = next;
+    model.netbirdEnabled = next;
+    render();
+    if (netbirdToggleInFlight)
+        return; // netbirdDone sends the latest wish when the request returns.
+    netbirdToggleInFlight = true;
+    HWND owner = window;
+    std::thread([owner, next] {
+        auto err = updateNetBirdControl(next);
+        auto *ptr = err ? new std::wstring(*err) : nullptr;
+        if (!PostMessageW(owner, netbirdDone, next ? 1 : 0, (LPARAM)ptr))
+            delete ptr;
+    }).detach();
+}
+
+void showNetBirdDevices(HWND owner) {
+    // TailRemote hosts that answered on NetBird. A choice opens the browser
+    // at that host's NetBird address; nothing is sent until then.
+    std::vector<NetBirdPeerRow> hosts;
+    size_t others = 0;
+    for (const auto &p : model.netbirdPeers) {
+        if (p.tailremote && !p.url.empty())
+            hosts.push_back(p);
+        else
+            ++others;
+    }
+    constexpr size_t kMax = 20;
+    if (hosts.size() > kMax)
+        hosts.resize(kMax);
+    std::vector<std::wstring> labels;
+    labels.reserve(hosts.size());
+    for (const auto &h : hosts)
+        labels.push_back((h.name.empty() ? h.ip : h.name) + L"\n" + h.ip);
+    std::vector<TASKDIALOG_BUTTON> buttons;
+    for (size_t i = 0; i < hosts.size(); ++i)
+        buttons.push_back({int(1000 + i), labels[i].c_str()});
+    std::wstring content = hosts.empty()
+        ? L"No TailRemote device found on NetBird yet. Turn on NetBird in TailRemote on the other PC, then wait a few seconds."
+        : L"Choose a device to control it in your browser.";
+    if (others)
+        content += L"\n" + std::to_wstring(others) + L" other NetBird peer(s) online without TailRemote.";
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof cfg;
+    cfg.hwndParent = owner;
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW |
+                  (hosts.empty() ? 0 : TDF_USE_COMMAND_LINKS);
+    cfg.dwCommonButtons = TDCBF_CLOSE_BUTTON;
+    cfg.pszWindowTitle = L"TailRemote - NetBird";
+    cfg.pszMainInstruction = L"TailRemote devices on NetBird";
+    cfg.pszContent = content.c_str();
+    cfg.pszFooter = L"Any NetBird peer allowed by your NetBird access rules can open this PC.";
+    cfg.cButtons = UINT(buttons.size());
+    cfg.pButtons = buttons.empty() ? nullptr : buttons.data();
+    cfg.nDefaultButton = IDCLOSE;
+    cfg.cxWidth = 300;
+    int choice = 0;
+    if (FAILED(TaskDialogIndirect(&cfg, &choice, nullptr, nullptr)))
+        return;
+    if (choice < 1000 || size_t(choice - 1000) >= hosts.size())
+        return;
+    // The host builds http://<NetBird IPv4>:7445/. Open nothing else.
+    const std::wstring &url = hosts[size_t(choice - 1000)].url;
+    const std::wstring prefix = L"http://";
+    if (url.rfind(prefix, 0) != 0 || url.size() > 32 ||
+        url.find_first_not_of(L"0123456789.:/", prefix.size()) != std::wstring::npos)
+        return;
+    openUrl(url, /*appMode=*/true);
 }
 
 void sendDirectAction(std::string payload) {
@@ -713,8 +787,11 @@ void activate(int id) {
         return;
     }
     case TabTailscale:
-    case TabDirect: {
-        ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
+    case TabDirect:
+    case TabNetBird: {
+        ShareTab next = id == TabDirect    ? ShareTab::Direct
+                      : id == TabNetBird   ? ShareTab::NetBird
+                                           : ShareTab::Tailscale;
         if (shareTab != next) {
             shareTab = next;
             saveShareTab(shareTab);
@@ -726,6 +803,19 @@ void activate(int id) {
     }
     case DirToggle: {
         toggleDirectOptimistic(!model.directEnabled);
+        return;
+    }
+    case NbToggle: {
+        desiredNetBirdEnabled = !model.netbirdEnabled;
+        toggleNetBirdControl();
+        return;
+    }
+    case NbCopyBtn: {
+        copyTextToClipboard(model.netbirdUrl, 15);
+        return;
+    }
+    case NbDevicesBtn: {
+        showNetBirdDevices(window);
         return;
     }
     case DirPortPill: {

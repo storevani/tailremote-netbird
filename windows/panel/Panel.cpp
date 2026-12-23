@@ -26,7 +26,9 @@ float currentCardH = 124.0f, targetCardH = 124.0f;
 float toggleAnim = 0.0f;
 bool userResized = false;
 LARGE_INTEGER animLastQpc{}, animQpcFreq{};
-bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false;
+bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false, nbCopied = false;
+std::optional<bool> desiredNetBirdEnabled;
+bool netbirdToggleInFlight = false;
 bool hasFetched = false;
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
@@ -45,8 +47,9 @@ int width = 520, height = 434;
 std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
-    std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, NetBirdInfo, Copy, TsOpenConsole,
-                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
+    std::vector<int> order{TabTailscale, TabDirect, TabNetBird, WinMinBtn, WinCloseBtn, NetBirdInfo, Copy,
+                           TsOpenConsole, TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo,
+                           DirCopyBtn, DirResetBtn, NbToggle, NbCopyBtn, NbDevicesBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
     return order;
@@ -125,7 +128,7 @@ static LRESULT onCreate(HWND w) {
     targetCardH = currentCardH;
     toggleAnim = model.directEnabled ? 1.0f : 0.0f;
 
-    tabAnim = shareTab == ShareTab::Direct ? 1.f : 0.f;
+    tabAnim = shareTabIndex(shareTab);
     MARGINS margins{0, 0, 1, 0};
     DwmExtendFrameIntoClientArea(w, &margins);
     tooltipHwnd = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP,

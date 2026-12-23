@@ -494,4 +494,42 @@ class HTTPContract(unittest.TestCase):
         self.assertEqual(self.post('/api/netbird/devices/1/capabilities',
                                    json.dumps({'capabilities': ['files']}).encode())[0], 400)
 
+    def test_netbird_control_is_local_only(self):
+        wrong = '0' * 64
+        on = json.dumps({'enabled': True}).encode()
+        for path, method in [('/api/netbird/control', 'GET'), ('/api/netbird/control', 'POST')]:
+            data = on if method == 'POST' else b''
+            extra = {'Origin': self.origin} if method == 'POST' else {}
+            self.assertEqual(self.request(path, method, extra, data, include_local_key=False)[0], 403)
+            self.assertEqual(self.request(path, method, dict(extra, **{'X-TailRemote-Local': wrong}), data,
+                                          include_local_key=False)[0], 403)
+        self.assertEqual(self.request('/api/netbird/control', 'POST', {}, on)[0], 403)  # no Origin
+        self.assertEqual(self.request('/api/netbird/control', 'POST', {'Origin': 'http://attacker.test'}, on)[0], 403)
+
+        r = self.request('/api/netbird/control')
+        self.assertEqual(r[0], 200, r)
+        self.assertEqual(r[1]['cache-control'], 'no-store')
+        state = json.loads(r[2])
+        self.assertEqual(state['enabled'], False)
+        self.assertEqual(state['listening'], False)
+        self.assertEqual(state['port'], 7445)
+        self.assertEqual(state['url'], '')
+        self.assertEqual(state['peers'], [])
+
+        for bad in [b'{}', b'[]', b'{"enabled": "yes"}', b'{"enabled": 1}', b'not json']:
+            self.assertEqual(self.post('/api/netbird/control', bad)[0], 400, bad)
+        r = self.post('/api/netbird/control', on)
+        self.assertEqual(r[0], 200, r)
+        state = json.loads(r[2])
+        # A test host never opens real ports: enabled but not listening.
+        self.assertEqual(state['enabled'], True)
+        self.assertEqual(state['listening'], False)
+        self.assertEqual(state['url'], '')
+        self.assertTrue(json.loads(self.request('/api/netbird/control')[2])['enabled'])
+        status = json.loads(self.request('/api/status')[2])
+        self.assertEqual(status['netbirdControl']['enabled'], True)
+        self.assertEqual(status['netbirdControl']['listening'], False)
+        state = json.loads(self.post('/api/netbird/control', json.dumps({'enabled': False}).encode())[2])
+        self.assertEqual(state['enabled'], False)
+
 if __name__ == '__main__': unittest.main(verbosity=2)

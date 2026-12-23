@@ -4,8 +4,11 @@
 // registered here: redeeming a code needs the scoped NetBird listener, which
 // stays off until NetBird Only can be verified.
 #include "HostInternal.h"
+#include "Firewall.h"
+#include "NetBirdControl.h"
 #include "SettingsStore.h"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 
@@ -83,7 +86,70 @@ void loadDeviceGrants(HostState& state) {
     (void)state.grants.restore(text, unixNow());
 }
 
+void writeNetBirdControl(MutJsonVal root, HostState& state) {
+    // NetBird control status. Only written for the local admin view.
+    std::lock_guard lock(state.mutex);
+    const auto& nb = state.netbird;
+    const std::string port = std::to_string(tv::netbird_scope::kNetBirdControlPort);
+    root.set("enabled", nb.enabled)
+        .set("listening", nb.listening)
+        .set("ip", nb.ip)
+        .set("fqdn", nb.fqdn)
+        .set("port", static_cast<int>(tv::netbird_scope::kNetBirdControlPort))
+        .set("url", nb.listening ? "http://" + nb.ip + ":" + port + "/" : std::string())
+        .set("error", nb.error);
+    auto arr = root.addArr("peers");
+    for (const auto& p : nb.peers) {
+        const bool tr = std::find(nb.tailremotePeers.begin(), nb.tailremotePeers.end(), p.ip) !=
+                        nb.tailremotePeers.end();
+        arr.pushObj().set("name", p.name).set("ip", p.ip).set("tailremote", tr)
+            .set("url", tr ? "http://" + p.ip + ":" + port + "/" : std::string());
+    }
+}
+
 void registerNetBirdAdminRoutes(http::Server& srv, HostState& state) {
+    auto writeControl = [&state](MutJsonVal root) { writeNetBirdControl(root, state); };
+    srv.Get("/api/netbird/control", [&state, writeControl](const Req& r, Res& res) {
+        noStore(res);
+        if (!state.local(r)) return replyError(res, "Local access required.", 403);
+        auto out = MutJsonDoc::object();
+        writeControl(out.root());
+        reply(res, out);
+    });
+    srv.Post("/api/netbird/control", [&state, writeControl](const Req& r, Res& res) {
+        noStore(res);
+        if (!state.local(r)) return replyError(res, "Local access required.", 403);
+        auto doc = parseBody(r.body);
+        if (!doc || !doc.root().isObject() || !doc.root()["enabled"].isBool())
+            return replyError(res, "Expected {\"enabled\": true|false}", 400);
+        const bool enabled = doc.root().boolean("enabled");
+        if (!state.test) {
+            std::string err;
+            if (!saveNetBirdControlEnabled(enabled, &err))
+                return replyError(res, err.empty() ? "Could not save the NetBird setting" : err, 500);
+        }
+        {
+            std::lock_guard lock(state.mutex);
+            state.netbird.enabled = enabled;
+            if (!enabled) state.netbird.error.clear();
+        }
+        // The firewall rule follows the saved setting (opened only for NetBird
+        // addresses on port 7445). It may ask for elevation, as Direct does.
+        bool firewallOk = true;
+        if (!state.test) firewallOk = ensureFirewallRules() || requestElevatedFirewallSync();
+        {
+            std::lock_guard lock(state.mutex);
+            state.netbird.firewallError =
+                enabled && !firewallOk
+                    ? "Windows Firewall rule for NetBird was not added, so other devices cannot connect. Turn NetBird off and on to try again."
+                    : std::string();
+        }
+        if (state.netbirdKick) state.netbirdKick();
+        auto out = MutJsonDoc::object();
+        writeControl(out.root());
+        out.root().set("firewallUpdated", firewallOk);
+        reply(res, out);
+    });
     srv.Post("/api/netbird/pairing", [&state](const Req& r, Res& res) {
         noStore(res);
         if (!state.local(r)) return replyError(res, "Local access required.", 403);

@@ -211,6 +211,9 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
     return imageOk && isSystem;
 }
 
+} // namespace
+
+// Shared with the NetBird listener (HostNetBird.cpp).
 bool checkBodyLimit(const Req& r, Res& res) {
     if (r.method == "GET" || r.method == "HEAD" || r.path == "/api/files/upload") return true;
     if (r.has_header("Transfer-Encoding") && !trim(r.get_header_value("Transfer-Encoding")).empty()) {
@@ -225,6 +228,7 @@ bool checkBodyLimit(const Req& r, Res& res) {
     return true;
 }
 
+namespace {
 enum class DirectAuthResult { Wrong, Ok, RateLimited };
 
 DirectAuthResult attemptDirectTokenAuth(std::mutex& mutex, const DirectConfig& directCfg,

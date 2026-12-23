@@ -158,3 +158,20 @@ trước khi chuyển NetBird Only sang khả dụng.
   body JSON, không bao giờ vào URL.
 - Test là Node trên Linux; chưa thử Chrome Android hay Safari iPhone thật. Màn hình
   ghép nối và nối vào `app.js` làm sau khi host có route đổi mã trên listener NetBird.
+
+## v1: điều khiển qua NetBird (bản đơn giản, chủ repo đã duyệt)
+
+Mục tiêu: có NetBird là thấy và điều khiển được các máy TailRemote cùng mạng NetBird.
+
+- Host: công tắc "NetBird" trong panel, mặc định tắt, chỉ bật được tại máy (route `/api/netbird/control`, chỉ loopback).
+- Khi bật, host lấy IPv4 từ `netbird status`, yêu cầu đúng một adapter đang giữ IP đó (hoạt động, DAD preferred), rồi chỉ nghe `IP:7445` trên adapter đó (`bind_scoped_ipv4`). Media WebRTC cũng ghim vào adapter đó (`tailrtc_create_scoped_ipv4`).
+- Chỉ nhận kết nối từ peer NetBird đang Connected; Host header phải là `IP:7445` hoặc `fqdn:7445`; request khác GET cần Origin khớp.
+- Mất NetBird, đổi IP, đổi adapter hay đổi profile: đóng cổng 7445 và kết thúc mọi phiên NetBird, không chuyển sang LAN hay Tailscale.
+- Tường lửa: quy tắc "TailRemote (NetBird TCP)" cho cổng 7445, chỉ từ 100.64.0.0/10, chỉ tồn tại khi công tắc bật.
+- Panel: tab thứ ba "NetBird" hiển thị trạng thái, IP, nút "Copy link" và "Devices" (các peer có TailRemote, dò bằng `GET /api/device` mỗi khoảng 30 giây). Chọn một máy sẽ mở trình duyệt tại `http://<IP peer>:7445/`. Điện thoại có app NetBird mở được cùng địa chỉ.
+
+Giới hạn đã chấp nhận cho v1:
+
+- Mọi peer mà ACL NetBird cho phép đều điều khiển được; chưa có ghép nối riêng từng thiết bị (lõi ghép nối PR3/PR4 chưa nối vào v1).
+- HTTP bên trong đường hầm WireGuard; trình duyệt coi là không an toàn nên clipboard có thể không chạy trên điện thoại.
+- Định danh adapter dựa trên việc khớp IPv4 với `netbird status`; phần mềm độc hại có quyền admin có thể giả mạo.

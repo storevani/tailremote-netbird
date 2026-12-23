@@ -51,7 +51,7 @@ constexpr UINT fetched = WM_APP + 1, discovered = WM_APP + 2, serviceDone = WM_A
                directToggleStepDone = WM_APP + 8, vddStageMsg = WM_APP + 9, vddInstallDone = WM_APP + 10,
                triggerManualUpdateCheck = WM_APP + 20,
                triggerSilentUpdateCheck = WM_APP + 21, uiaActivateMsg = WM_APP + 22,
-               wakeDone = WM_APP + 23;
+               wakeDone = WM_APP + 23, netbirdDone = WM_APP + 24;
 
 enum ID {
     QR = 10,
@@ -73,13 +73,18 @@ enum ID {
     TsOpenConsole = 31,
     TsCopyAiBtn = 32,
     DirCopyAiBtn = 33,
-    StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
+    TabNetBird = 34,
+    NbToggle = 35,
+    NbCopyBtn = 36,
+    NbDevicesBtn = 37,
+    StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface, NbTitle, NbSubtitle,
     PeersTitle, EmptyLabel, FirstPeer
 };
 enum PortPopID { PortEdit = 151, PortApply = 152 };
 enum VddID { VddInstall = 301, VddCancel = 302 };
 
-enum class ShareTab { Tailscale, Direct };
+enum class ShareTab { Tailscale, Direct, NetBird };
+inline float shareTabIndex(ShareTab t) { return t == ShareTab::Direct ? 1.f : t == ShareTab::NetBird ? 2.f : 0.f; }
 
 constexpr int kRowH = 56;
 constexpr int kHeaderH = 48;

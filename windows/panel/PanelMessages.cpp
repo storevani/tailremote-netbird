@@ -18,6 +18,11 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         KillTimer(w, 4);
         render();
     }
+    if (timer == 15) {
+        nbCopied = false;
+        KillTimer(w, 15);
+        render();
+    }
     if (timer == 12) {
         tsAiCopied = false;
         KillTimer(w, 12);
@@ -103,7 +108,7 @@ LRESULT handlePanelTimer(HWND w, UINT_PTR timer) {
         currentCardH = doneH ? targetCardH : (currentCardH + dh * alphaH);
         toggleAnim = doneT ? targetT : (toggleAnim + dt * alphaT);
 
-        float tabTarget = shareTab == ShareTab::Direct ? 1.f : 0.f;
+        float tabTarget = shareTabIndex(shareTab);
         bool doneTab = std::fabs(tabTarget - tabAnim) < .01f;
         tabAnim = doneTab ? tabTarget : tabAnim + (tabTarget - tabAnim) * alphaT;
         if (scrollY > maxContentScroll())
@@ -327,6 +332,21 @@ LRESULT handlePanelAppMessage(HWND w, UINT msg, WPARAM a, LPARAM b) {
             }
             refresh();
         }
+        return 0;
+    }
+    case netbirdDone: {
+        std::unique_ptr<std::wstring> err((std::wstring *)b);
+        netbirdToggleInFlight = false;
+        if (!window || !IsWindow(w))
+            return 0;
+        if (desiredNetBirdEnabled.has_value() && *desiredNetBirdEnabled != (a != 0)) {
+            toggleNetBirdControl(); // The user flipped it again while the request ran.
+            return 0;
+        }
+        desiredNetBirdEnabled.reset();
+        if (err && !err->empty())
+            MessageBoxW(window, err->c_str(), L"TailRemote - NetBird", MB_ICONWARNING);
+        refresh();
         return 0;
     }
     case directDone: {
