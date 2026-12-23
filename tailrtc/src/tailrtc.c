@@ -6,6 +6,10 @@
 #include <time.h>
 #if defined(_WIN32)
 #include <mswsock.h>
+#include <iphlpapi.h>
+#ifndef IP_UNICAST_IF
+#define IP_UNICAST_IF 31
+#endif
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
@@ -16,6 +20,11 @@
 #include <sys/time.h>
 #if !defined(__APPLE__)
 #include <sys/random.h>
+#endif
+#include <ifaddrs.h>
+#include <net/if.h>
+#if defined(__linux__) && !defined(SO_BINDTOIFINDEX)
+#define SO_BINDTOIFINDEX 62
 #endif
 #endif
 
@@ -190,13 +199,112 @@ void tailrtc_free_resources(tailrtc_t *rtc)
     free(rtc);
 }
 
-tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
+/* The OS may accept a pin to an index that does not exist (Linux does) and
+   bind() does not tie an address to an interface, so require that this exact
+   IPv4 is currently assigned to this exact interface. */
+static int scope_address_on_interface(struct in_addr ipv4, uint32_t if_index)
+{
+#if defined(_WIN32)
+    MIB_UNICASTIPADDRESS_ROW row;
+    InitializeUnicastIpAddressEntry(&row);
+    row.Address.Ipv4.sin_family = AF_INET;
+    row.Address.Ipv4.sin_addr = ipv4;
+    row.InterfaceIndex = (NET_IFINDEX)if_index;
+    return GetUnicastIpAddressEntry(&row) == NO_ERROR && row.DadState == IpDadStatePreferred;
+#else
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0) {
+        return 0;
+    }
+    int found = 0;
+    for (struct ifaddrs *it = list; it; it = it->ifa_next) {
+        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET || !it->ifa_name) {
+            continue;
+        }
+        const struct sockaddr_in *in = (const struct sockaddr_in *)(const void *)it->ifa_addr;
+        if (in->sin_addr.s_addr == ipv4.s_addr && if_nametoindex(it->ifa_name) == if_index) {
+            found = 1;
+            break;
+        }
+    }
+    freeifaddrs(list);
+    return found;
+#endif
+}
+
+/* Kernel-level interface pinning that must precede bind(). */
+static int scope_pin_before_bind(tailrtc_sock_t s, struct in_addr ipv4, uint32_t if_index)
+{
+    if (!scope_address_on_interface(ipv4, if_index)) {
+        return -1;
+    }
+#if defined(__linux__)
+    int idx = (int)if_index;
+    return tailrtc_setsockopt(s, SOL_SOCKET, SO_BINDTOIFINDEX, &idx, sizeof(idx));
+#elif defined(__APPLE__)
+    unsigned int idx = if_index;
+    return tailrtc_setsockopt(s, IPPROTO_IP, IP_BOUND_IF, &idx, sizeof(idx));
+#else
+    (void)s;
+    (void)if_index;
+    return 0;
+#endif
+}
+
+/* Egress pin (Windows) and ingress packet info, required after bind(). */
+static int scope_enable_after_bind(tailrtc_t *rtc, uint32_t if_index)
+{
+#if defined(_WIN32)
+    DWORD idx = htonl((u_long)if_index);
+    if (tailrtc_setsockopt(rtc->sock, IPPROTO_IP, IP_UNICAST_IF, &idx, sizeof(idx)) != 0) {
+        return -1;
+    }
+    DWORD on = 1;
+    if (tailrtc_setsockopt(rtc->sock, IPPROTO_IP, IP_PKTINFO, &on, sizeof(on)) != 0) {
+        return -1;
+    }
+    GUID wsaid = WSAID_WSARECVMSG;
+    LPFN_WSARECVMSG fn = NULL;
+    DWORD got = 0;
+    if (WSAIoctl(rtc->sock, SIO_GET_EXTENSION_FUNCTION_POINTER, &wsaid, sizeof(wsaid),
+                 &fn, sizeof(fn), &got, NULL, NULL) != 0 || !fn) {
+        return -1;
+    }
+    rtc->wsa_recvmsg = (void *)fn;
+#else
+    int on = 1;
+#if defined(IP_RECVPKTINFO)
+    const int pktinfo_opt = IP_RECVPKTINFO; /* Darwin enable option */
+#else
+    const int pktinfo_opt = IP_PKTINFO;
+#endif
+    if (tailrtc_setsockopt(rtc->sock, IPPROTO_IP, pktinfo_opt, &on, sizeof(on)) != 0) {
+        return -1;
+    }
+#endif
+    (void)if_index;
+    return 0;
+}
+
+static tailrtc_t *tailrtc_create_impl(const tailrtc_config_t *config, const char *local_ipv4,
+                                      uint32_t if_index)
 {
 #if defined(_WIN32)
     if (ensure_wsa_init() != 0) {
         return NULL;
     }
 #endif
+    struct in_addr ipv4;
+    ipv4.s_addr = htonl(INADDR_ANY);
+    if (local_ipv4) {
+        if (inet_pton(AF_INET, local_ipv4, &ipv4) != 1) {
+            return NULL;
+        }
+        const uint32_t host_addr = ntohl(ipv4.s_addr);
+        if ((host_addr >> 24) == 0 || (host_addr >> 24) >= 224) {
+            return NULL;
+        }
+    }
     if (tailrtc_srtp_global_init() != 0) {
         return NULL;
     }
@@ -263,7 +371,9 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     }
 
     int dual_stack = 0;
-    rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (!local_ipv4) {
+        rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
+    }
     if (tailrtc_sock_is_valid(rtc->sock)) {
         int v6only = 0;
         if (tailrtc_setsockopt(rtc->sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) == 0) {
@@ -287,25 +397,36 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     }
     if (!dual_stack) {
         rtc->sock = socket(AF_INET, SOCK_DGRAM, 0);
-        if (!tailrtc_sock_is_valid(rtc->sock)) {
+        if (!tailrtc_sock_is_valid(rtc->sock) ||
+            (if_index && scope_pin_before_bind(rtc->sock, ipv4, if_index) != 0)) {
             tailrtc_destroy(rtc);
             return NULL;
         }
         struct sockaddr_in bind4;
         memset(&bind4, 0, sizeof(bind4));
         bind4.sin_family = AF_INET;
-        bind4.sin_addr.s_addr = htonl(INADDR_ANY);
+        bind4.sin_addr = ipv4;
         bind4.sin_port = 0;
         if (bind(rtc->sock, (struct sockaddr *)&bind4, sizeof(bind4)) != 0) {
             tailrtc_destroy(rtc);
             return NULL;
         }
         socklen_t alen4 = sizeof(bind4);
-        if (getsockname(rtc->sock, (struct sockaddr *)&bind4, &alen4) != 0) {
+        if (getsockname(rtc->sock, (struct sockaddr *)&bind4, &alen4) != 0 ||
+            (local_ipv4 && (alen4 != sizeof(bind4) || bind4.sin_family != AF_INET ||
+                            bind4.sin_addr.s_addr != ipv4.s_addr || bind4.sin_port == 0))) {
             tailrtc_destroy(rtc);
             return NULL;
         }
         rtc->local_port = ntohs(bind4.sin_port);
+        if (if_index) {
+            if (scope_enable_after_bind(rtc, if_index) != 0) {
+                tailrtc_destroy(rtc);
+                return NULL;
+            }
+            rtc->scope_ifindex = if_index;
+            rtc->scope_addr_be = ipv4.s_addr;
+        }
     }
     rtc->is_dual_stack = dual_stack;
     set_nonblocking(rtc->sock);
@@ -369,6 +490,27 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     }
 
     return rtc;
+}
+
+tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
+{
+    return tailrtc_create_impl(config, NULL, 0);
+}
+
+tailrtc_t *tailrtc_create_bound_ipv4(const tailrtc_config_t *config, const char *local_ipv4)
+{
+    return local_ipv4 ? tailrtc_create_impl(config, local_ipv4, 0) : NULL;
+}
+
+tailrtc_t *tailrtc_create_scoped_ipv4(const tailrtc_config_t *config, const char *local_ipv4,
+                                      uint32_t if_index)
+{
+    return (local_ipv4 && if_index) ? tailrtc_create_impl(config, local_ipv4, if_index) : NULL;
+}
+
+uint64_t tailrtc_scope_rejected(const tailrtc_t *rtc)
+{
+    return rtc ? atomic_load_explicit(&rtc->scope_rejected, memory_order_relaxed) : 0;
 }
 
 void tailrtc_destroy(tailrtc_t *rtc)

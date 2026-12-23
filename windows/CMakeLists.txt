@@ -134,6 +134,7 @@ add_library(host STATIC
   host/Tailnet.cpp
   host/NetBird.cpp
   host/NetBirdStatus.cpp
+  host/NetBirdAdapterInventory.cpp
   host/SettingsStore.cpp
   host/HttpClient.cpp
   host/Preferences.cpp
@@ -222,6 +223,21 @@ if(TAILREMOTE_BUILD_TESTS)
   target_compile_definitions(test_netbird PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN)
   target_link_libraries(test_netbird PRIVATE ws2_32)
   add_test(NAME test_netbird COMMAND test_netbird)
+
+  add_executable(test_network_mode_policy ../tests/windows/test_network_mode_policy.cpp)
+  add_test(NAME test_network_mode_policy COMMAND test_network_mode_policy)
+
+  add_executable(test_netbird_adapter_evidence tests/test_netbird_adapter_evidence.cpp)
+  target_include_directories(test_netbird_adapter_evidence PRIVATE host)
+  add_test(NAME test_netbird_adapter_evidence COMMAND test_netbird_adapter_evidence)
+
+  add_executable(test_netbird_scope_lifecycle tests/test_netbird_scope_lifecycle.cpp)
+  target_include_directories(test_netbird_scope_lifecycle PRIVATE host)
+  add_test(NAME test_netbird_scope_lifecycle COMMAND test_netbird_scope_lifecycle)
+
+  add_executable(test_netbird_tcp_scope tests/test_netbird_tcp_scope.cpp)
+  target_include_directories(test_netbird_tcp_scope PRIVATE host)
+  add_test(NAME test_netbird_tcp_scope COMMAND test_netbird_tcp_scope)
 
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)

@@ -1,7 +1,13 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* struct in_pktinfo */
+#endif
 #include "tailrtc_internal.h"
 
 #include <errno.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <mswsock.h>
+#endif
 #if !defined(_WIN32)
 #include <poll.h>
 #include <sys/select.h>
@@ -10,6 +16,99 @@
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 #endif
+
+
+ssize_t tailrtc_recv_datagram(tailrtc_t *rtc, void *buf, size_t len,
+                              struct sockaddr *from, socklen_t *from_len)
+{
+    if (!rtc->scope_ifindex) {
+        return tailrtc_recvfrom(rtc->sock, buf, len, 0, from, from_len);
+    }
+    int have_info = 0;
+    uint32_t got_ifindex = 0;
+    uint32_t got_addr_be = 0;
+#if defined(_WIN32)
+    union {
+        WSACMSGHDR align;
+        char buf[WSA_CMSG_SPACE(sizeof(IN_PKTINFO))];
+    } control;
+    WSABUF data = {.len = (ULONG)len, .buf = (CHAR *)buf};
+    WSAMSG msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.name = from;
+    msg.namelen = from_len ? (INT)*from_len : 0;
+    msg.lpBuffers = &data;
+    msg.dwBufferCount = 1;
+    msg.Control.len = sizeof(control.buf);
+    msg.Control.buf = control.buf;
+    DWORD received = 0;
+    LPFN_WSARECVMSG recv_msg = (LPFN_WSARECVMSG)rtc->wsa_recvmsg;
+    if (!recv_msg || recv_msg(rtc->sock, &msg, &received, NULL, NULL) != 0) {
+        return -1;
+    }
+    if (from_len) {
+        *from_len = (socklen_t)msg.namelen;
+    }
+    if (msg.dwFlags & MSG_TRUNC) {
+        return TAILRTC_RECV_DROPPED;
+    }
+    if (!(msg.dwFlags & MSG_CTRUNC)) {
+        for (WSACMSGHDR *c = WSA_CMSG_FIRSTHDR(&msg); c; c = WSA_CMSG_NXTHDR(&msg, c)) {
+            if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO &&
+                c->cmsg_len >= WSA_CMSG_LEN(sizeof(IN_PKTINFO))) {
+                IN_PKTINFO info;
+                memcpy(&info, WSA_CMSG_DATA(c), sizeof(info));
+                got_ifindex = (uint32_t)info.ipi_ifindex;
+                got_addr_be = info.ipi_addr.s_addr;
+                have_info = 1;
+            }
+        }
+    }
+    ssize_t n = (ssize_t)received;
+#else
+    union {
+        struct cmsghdr align;
+        char buf[CMSG_SPACE(sizeof(struct in_pktinfo))];
+    } control;
+    struct iovec iov = {.iov_base = buf, .iov_len = len};
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_name = from;
+    msg.msg_namelen = from_len ? *from_len : 0;
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.buf;
+    msg.msg_controllen = sizeof(control.buf);
+    ssize_t n = recvmsg(rtc->sock, &msg, 0);
+    if (n < 0) {
+        return n;
+    }
+    if (from_len) {
+        *from_len = msg.msg_namelen;
+    }
+    if (msg.msg_flags & MSG_TRUNC) {
+        return TAILRTC_RECV_DROPPED;
+    }
+    if (!(msg.msg_flags & MSG_CTRUNC)) {
+        for (struct cmsghdr *c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+            if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO &&
+                c->cmsg_len >= CMSG_LEN(sizeof(struct in_pktinfo))) {
+                struct in_pktinfo info;
+                memcpy(&info, CMSG_DATA(c), sizeof(info));
+                got_ifindex = (uint32_t)info.ipi_ifindex;
+                got_addr_be = info.ipi_addr.s_addr;
+                have_info = 1;
+            }
+        }
+    }
+#endif
+    if (!tailrtc_scope_accept(rtc->scope_ifindex, rtc->scope_addr_be, have_info,
+                              got_ifindex, got_addr_be)) {
+        atomic_fetch_add_explicit(&rtc->scope_rejected, 1, memory_order_relaxed);
+        return TAILRTC_RECV_SCOPE_REJECTED;
+    }
+    return n;
+}
 
 static int is_tailscale_ipv4_be(uint32_t addr_be)
 {
@@ -619,8 +718,11 @@ static void *io_thread_main(void *arg)
                 }
                 struct sockaddr_storage raw_from;
                 socklen_t raw_from_len = sizeof(raw_from);
-                ssize_t n = tailrtc_recvfrom(rtc->sock, rx_buf, sizeof(rx_buf), 0,
-                                             (struct sockaddr *)&raw_from, &raw_from_len);
+                ssize_t n = tailrtc_recv_datagram(rtc, rx_buf, sizeof(rx_buf),
+                                                  (struct sockaddr *)&raw_from, &raw_from_len);
+                if (n == TAILRTC_RECV_SCOPE_REJECTED || n == TAILRTC_RECV_DROPPED) {
+                    continue;
+                }
                 if (n <= 0) {
 #if defined(_WIN32)
                     if (n < 0 && WSAGetLastError() == WSAEMSGSIZE) {

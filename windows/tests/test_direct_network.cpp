@@ -348,33 +348,57 @@ int main() {
 
     {
         auto emptyDoc = JsonDoc::parse("{}");
-        auto unsetNoTS = parseDirectConfig(emptyDoc.root(), false);
-        CHECK(unsetNoTS.enabled);
-        CHECK(unsetNoTS.port == DirectConfig::kDefaultPort);
-
-        auto unsetWithTS = parseDirectConfig(emptyDoc.root(), true);
-        CHECK(!unsetWithTS.enabled);
-        CHECK(unsetWithTS.port == DirectConfig::kDefaultPort);
+        auto fresh = parseDirectConfig(emptyDoc.root());
+        CHECK(!fresh.enabled && !fresh.approvalRequired);
+        CHECK(fresh.port == DirectConfig::kDefaultPort);
 
         auto missingBoolDoc = JsonDoc::parse(R"({"directNetwork":{"port":8444}})");
-        CHECK(parseDirectConfig(missingBoolDoc.root(), false).enabled);
-        CHECK(!parseDirectConfig(missingBoolDoc.root(), true).enabled);
+        CHECK(!parseDirectConfig(missingBoolDoc.root()).enabled);
 
         auto explicitFalseDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":false,"port":7444,"token":"A3K9M7"}})");
-        auto explicitFalseNoTS = parseDirectConfig(explicitFalseDoc.root(), false);
-        CHECK(!explicitFalseNoTS.enabled);
-        CHECK(explicitFalseNoTS.token == "A3K9M7");
+        auto disabled = parseDirectConfig(explicitFalseDoc.root());
+        CHECK(!disabled.enabled && !disabled.approvalRequired);
+        CHECK(disabled.token == "A3K9M7");
+        auto disabledStatus = JsonDoc::parse(directStatusDoc(disabled, {}, true).dump());
+        CHECK(disabledStatus.root().str("token").empty());
+        CHECK(chooseDirectEnabled(disabled, true)); // A prior OFF never grants reuse.
 
-        auto partialFalseDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":false}})");
-        auto partialFalseNoTS = parseDirectConfig(partialFalseDoc.root(), false);
-        CHECK(!partialFalseNoTS.enabled);
-        CHECK(partialFalseNoTS.port == DirectConfig::kDefaultPort);
+        auto legacyDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":8444,"token":"B4M7N9"}})");
+        auto legacy = parseDirectConfig(legacyDoc.root());
+        CHECK(!legacy.enabled && legacy.approvalRequired);
+        CHECK(legacy.port == 8444 && legacy.token == "B4M7N9");
+        auto heldStatus = JsonDoc::parse(directStatusDoc(legacy, {}, true).dump());
+        CHECK(heldStatus.root().boolean("approvalRequired", false));
+        CHECK(heldStatus.root().str("token").empty());
 
-        auto explicitTrueDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"port":8444,"token":"B4M7N9"}})");
-        auto explicitTrueWithTS = parseDirectConfig(explicitTrueDoc.root(), true);
-        CHECK(explicitTrueWithTS.enabled);
-        CHECK(explicitTrueWithTS.port == 8444);
-        CHECK(explicitTrueWithTS.token == "B4M7N9");
+        auto malformedDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"enabledByLocalAction":"true"}})");
+        CHECK(!parseDirectConfig(malformedDoc.root()).enabled);
+        auto approvedDoc = JsonDoc::parse(R"({"directNetwork":{"enabled":true,"enabledByLocalAction":true,"port":8444,"token":"B4M7N9"}})");
+        auto approved = parseDirectConfig(approvedDoc.root());
+        CHECK(approved.enabled && !approved.approvalRequired);
+        CHECK(approved.port == 8444 && approved.token == "B4M7N9");
+
+        legacy.port = 9444;
+        auto savedHeld = MutJsonDoc::object();
+        writeDirectConfig(savedHeld.root(), legacy);
+        auto reloadedDoc = JsonDoc::parse(savedHeld.dump());
+        CHECK(!reloadedDoc.root()["directNetwork"].boolean("enabled", true));
+        auto reloaded = parseDirectConfig(reloadedDoc.root());
+        CHECK(!reloaded.enabled && reloaded.approvalRequired);
+        CHECK(reloaded.port == 9444 && reloaded.token == "B4M7N9");
+
+        CHECK(chooseDirectEnabled(reloaded, true));
+        CHECK(reloaded.enabled && !reloaded.approvalRequired);
+        reloaded.token = "C5N8P2"; // Substitute the token the local route freshly generated.
+        auto savedApproved = MutJsonDoc::object();
+        writeDirectConfig(savedApproved.root(), reloaded);
+        auto optedInDoc = JsonDoc::parse(savedApproved.dump());
+        auto optedIn = parseDirectConfig(optedInDoc.root());
+        CHECK(optedIn.enabled && !optedIn.approvalRequired && optedIn.token == "C5N8P2");
+        CHECK(!chooseDirectEnabled(optedIn, true)); // No rotation if already approved.
+        CHECK(!chooseDirectEnabled(legacy, false));
+        CHECK(!legacy.enabled && !legacy.approvalRequired && legacy.token.empty());
+        CHECK(chooseDirectEnabled(legacy, true)); // Declining migration then enabling still rotates.
     }
 
     std::puts("test_direct_network: ALL PASSED");

@@ -1,6 +1,12 @@
 #include "TailHTTP.h"
+#include "NetBirdTcpScope.h"
 #include "WinFs.h"
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <vector>
+#ifndef IP_UNICAST_IF
+#define IP_UNICAST_IF 31
+#endif
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -508,6 +514,66 @@ int Server::bind(const char* address, int port) {
     freeaddrinfo(ai);
     return result;
 }
+namespace {
+bool scopedAddressAssigned(const in_addr& ip, std::uint32_t ifIndex) {
+    MIB_UNICASTIPADDRESS_ROW row;
+    InitializeUnicastIpAddressEntry(&row);
+    row.Address.Ipv4.sin_family = AF_INET;
+    row.Address.Ipv4.sin_addr = ip;
+    row.InterfaceIndex = ifIndex;
+    return GetUnicastIpAddressEntry(&row) == NO_ERROR && row.DadState == IpDadStatePreferred;
+}
+tv::netbird_scope::TcpScopeBlock tcpScopeState(std::uint32_t ifIndex) {
+    PMIB_IPINTERFACE_TABLE table = nullptr;
+    if (GetIpInterfaceTable(AF_INET, &table) != NO_ERROR || !table)
+        return tv::netbird_scope::TcpScopeBlock::IncompleteTable;
+    std::vector<tv::netbird_scope::IpInterfaceRow> rows;
+    rows.reserve(table->NumEntries);
+    for (ULONG i = 0; i < table->NumEntries; ++i) {
+        const auto& r = table->Table[i];
+        rows.push_back({r.InterfaceIndex, r.WeakHostReceive != FALSE, r.WeakHostSend != FALSE,
+                        r.ForwardingEnabled != FALSE});
+    }
+    FreeMibTable(table);
+    return tv::netbird_scope::checkTcpScope(rows, true, ifIndex);
+}
+bool pinEgress(SOCKET s, std::uint32_t ifIndex) {
+    DWORD idx = htonl(ifIndex);
+    return setsockopt(s, IPPROTO_IP, IP_UNICAST_IF, reinterpret_cast<const char*>(&idx), sizeof(idx)) == 0;
+}
+} // namespace
+
+int Server::bind_scoped_ipv4(const char* ipv4, std::uint32_t ifIndex, int port) {
+    if (!wsaOk_ || !ipv4 || ifIndex == 0 || port < 0 || port > 65535) return -1;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<u_short>(port));
+    if (inet_pton(AF_INET, ipv4, &addr.sin_addr) != 1 || addr.sin_addr.s_addr == htonl(INADDR_ANY) ||
+        !scopedAddressAssigned(addr.sin_addr, ifIndex) ||
+        tcpScopeState(ifIndex) != tv::netbird_scope::TcpScopeBlock::None)
+        return -1;
+    std::lock_guard lock(mutex);
+    if (listener != INVALID_SOCKET) return -1;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    BOOL exclusive = TRUE;
+    sockaddr_in bound{};
+    int len = sizeof(bound);
+    if (setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<char*>(&exclusive), sizeof(exclusive)) ||
+        !pinEgress(s, ifIndex) ||
+        ::bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) || listen(s, SOMAXCONN) ||
+        getsockname(s, reinterpret_cast<sockaddr*>(&bound), &len) || len != int(sizeof(bound)) ||
+        bound.sin_family != AF_INET || bound.sin_addr.s_addr != addr.sin_addr.s_addr) {
+        closesocket(s);
+        return -1;
+    }
+    listener = s;
+    scopeIfIndex_ = ifIndex;
+    scopeAddr_ = addr.sin_addr.s_addr;
+    stopping_.store(false, std::memory_order_release);
+    return ntohs(bound.sin_port);
+}
+
 void Server::listen_after_bind() {
     std::unique_lock lock(mutex);
     while (listener != INVALID_SOCKET) {
@@ -528,6 +594,16 @@ void Server::listen_after_bind() {
             break;
         }
         if (listener == INVALID_SOCKET || workers.size() >= 64) { closesocket(s); continue; }
+        if (scopeIfIndex_) {
+            sockaddr_in local{};
+            int localLen = sizeof(local);
+            if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &localLen) || localLen != int(sizeof(local)) ||
+                local.sin_family != AF_INET || local.sin_addr.s_addr != scopeAddr_ ||
+                !pinEgress(s, scopeIfIndex_)) {
+                closesocket(s);
+                continue;
+            }
+        }
         BOOL nodelay = TRUE;
         (void)setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
         DWORD ms = 30000;

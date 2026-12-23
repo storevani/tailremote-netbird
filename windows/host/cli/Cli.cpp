@@ -228,13 +228,13 @@ int runDirect(const std::vector<std::string>& args) {
                                std::to_string(res.winHttpError) + ")."));
         }
         DirectConfig cfg = loadDirectConfig();
-        if (setEnabled) cfg.enabled = *setEnabled;
+        const bool needsFreshKey = setEnabled && chooseDirectEnabled(cfg, *setEnabled);
         if (setPort) {
             if (!isValidDirectPort(*setPort))
                 return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
             cfg.port = static_cast<uint16_t>(*setPort);
         }
-        if (rotateToken || (cfg.enabled && cfg.token.empty())) {
+        if (needsFreshKey || rotateToken || (cfg.enabled && cfg.token.empty())) {
             std::string tokErr;
             cfg.token = generateDirectToken(&tokErr);
             if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
